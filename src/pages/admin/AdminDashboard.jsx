@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { Card, CardContent } from '../../components/ui/Card';
-import { Users, UserCog } from 'lucide-react';
+import { Users, UserCog, Building2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 
 export default function AdminDashboard() {
+  const [chapterCount, setChapterCount] = useState(0);
   const [memberCount, setMemberCount] = useState(0);
   const [userCount, setUserCount] = useState(0);
 
   useEffect(() => {
     async function fetchData() {
       try {
-        const membersSnap = await getDocs(collection(db, 'members'));
+        const [chapsSnap, membersSnap, usersSnap] = await Promise.all([
+          getDocs(collection(db, 'chapters')),
+          getDocs(collection(db, 'members')),
+          getDocs(collection(db, 'users'))
+        ]);
+        setChapterCount(chapsSnap.size);
         setMemberCount(membersSnap.size);
-
-        const usersSnap = await getDocs(collection(db, 'users'));
         setUserCount(usersSnap.size);
       } catch (err) {
         console.error("Failed to fetch counts", err);
@@ -25,6 +29,7 @@ export default function AdminDashboard() {
   }, []);
 
   const stats = [
+    { name: 'Meeting Chapters', value: chapterCount, icon: Building2 },
     { name: 'Total Imported Members', value: memberCount, icon: Users },
     { name: 'System Users', value: userCount, icon: UserCog }
   ];
@@ -36,7 +41,7 @@ export default function AdminDashboard() {
         <p className="text-sm text-gray-500">Overview of the system.</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
         {stats.map((stat, i) => (
           <motion.div
             key={stat.name}

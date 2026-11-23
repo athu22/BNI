@@ -6,7 +6,8 @@ import { Badge } from '../../components/ui/Badge';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { 
   Search, Upload, Download, Building2,
-  UserCheck, Plus, Trash2, Edit, ShieldCheck, Shield, ChevronLeft, ChevronRight
+  UserCheck, Plus, Trash2, Edit, ShieldCheck, Shield, ChevronLeft, ChevronRight,
+  UserPlus, AlertCircle, X
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { collection, getDocs, doc, deleteDoc, updateDoc, writeBatch } from 'firebase/firestore';
@@ -25,6 +26,7 @@ export default function Members() {
   const [chapterFilter, setChapterFilter] = useState('');
   const [captainFilter, setCaptainFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [filterMissingNames, setFilterMissingNames] = useState(false);
   
   // Selection
   const [selectedIds, setSelectedIds] = useState([]);
@@ -33,6 +35,8 @@ export default function Members() {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [isDeleteRangeModalOpen, setIsDeleteRangeModalOpen] = useState(false);
+  const [isExtraMembersModalOpen, setIsExtraMembersModalOpen] = useState(false);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -49,7 +53,15 @@ export default function Members() {
         ...doc.data()
       }));
       
-      // Custom sorting: S -> N -> E, then numerical ascending
+      // Dynamic sorting: by prefix alphabetically (e.g. A, S...), then numerical ascending (1, 2, 10...)
+      const parseCode = (code) => {
+        const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
+        return {
+          prefix: match?.[1] || '',
+          num: match?.[2] ? parseInt(match[2], 10) : 0
+        };
+      };
+
       membersData.sort((a, b) => {
         const aCode = a.memberCode || '';
         const bCode = b.memberCode || '';
@@ -58,23 +70,15 @@ export default function Members() {
         if (!aCode) return 1;
         if (!bCode) return -1;
 
-        const prefixOrder = { 'S': 1, 'N': 2, 'E': 3 };
-        
-        const aPrefix = aCode.charAt(0).toUpperCase();
-        const bPrefix = bCode.charAt(0).toUpperCase();
-        
-        const aOrder = prefixOrder[aPrefix] || 99;
-        const bOrder = prefixOrder[bPrefix] || 99;
+        const aP = parseCode(aCode);
+        const bP = parseCode(bCode);
 
-        if (aOrder !== bOrder) {
-          return aOrder - bOrder;
+        if (aP.prefix !== bP.prefix) {
+          return aP.prefix.localeCompare(bP.prefix);
         }
 
-        const aNum = parseInt(aCode.substring(1), 10) || 0;
-        const bNum = parseInt(bCode.substring(1), 10) || 0;
-
-        if (aNum !== bNum) {
-          return aNum - bNum;
+        if (aP.num !== bP.num) {
+          return aP.num - bP.num;
         }
         
         return aCode.localeCompare(bCode);
@@ -99,6 +103,11 @@ export default function Members() {
     return Array.from(chapters).sort();
   }, [members]);
 
+  // Compute unnamed extra members count
+  const unnamedCount = useMemo(() => {
+    return members.filter(m => !m.memberName?.trim()).length;
+  }, [members]);
+
   // Filter and Search Logic
   const filteredMembers = useMemo(() => {
     return members.filter(member => {
@@ -113,10 +122,11 @@ export default function Members() {
       const matchesChapter = chapterFilter ? member.chapter === chapterFilter : true;
       const matchesCaptain = captainFilter ? (captainFilter === 'yes' ? member.isCaptain === true : member.isCaptain === false) : true;
       const matchesStatus = statusFilter ? member.status === statusFilter : true;
+      const matchesMissingNames = filterMissingNames ? !member.memberName?.trim() : true;
 
-      return matchesSearch && matchesChapter && matchesCaptain && matchesStatus;
+      return matchesSearch && matchesChapter && matchesCaptain && matchesStatus && matchesMissingNames;
     });
-  }, [members, searchTerm, chapterFilter, captainFilter, statusFilter]);
+  }, [members, searchTerm, chapterFilter, captainFilter, statusFilter, filterMissingNames]);
 
   // Pagination Logic
   const totalPages = Math.ceil(filteredMembers.length / itemsPerPage);
@@ -128,7 +138,7 @@ export default function Members() {
   // Reset page when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, chapterFilter, captainFilter, statusFilter]);
+  }, [searchTerm, chapterFilter, captainFilter, statusFilter, filterMissingNames]);
 
   const handleSelectAll = (e) => {
     if (e.target.checked) {
@@ -242,13 +252,21 @@ export default function Members() {
               Delete Selected ({selectedIds.length})
             </Button>
           )}
+          <Button variant="outline" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => setIsDeleteRangeModalOpen(true)}>
+            <Trash2 className="w-4 h-4 mr-2" />
+            Delete Range
+          </Button>
           <Button variant="secondary" onClick={handleExport}>
             <Download className="w-4 h-4 mr-2" />
             Export
           </Button>
+          <Button variant="outline" className="border-blue-200 text-blue-700 hover:bg-blue-50" onClick={() => setIsExtraMembersModalOpen(true)}>
+            <UserPlus className="w-4 h-4 mr-2" />
+            Add Extra Members
+          </Button>
           <Button variant="secondary" onClick={() => setIsImportModalOpen(true)}>
             <Upload className="w-4 h-4 mr-2" />
-            Import Excel
+            Import Excel / CSV
           </Button>
           <Button onClick={handleAddClick}>
             <Plus className="w-4 h-4 mr-2" />
@@ -300,6 +318,23 @@ export default function Members() {
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
               </select>
+
+              {unnamedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilterMissingNames(!filterMissingNames)}
+                  className={`h-10 px-3 rounded-lg text-xs font-semibold flex items-center transition-all ${
+                    filterMissingNames
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                  }`}
+                  title="Show members who do not have names entered yet"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 mr-1.5 text-amber-600" />
+                  {unnamedCount} Need Name{unnamedCount > 1 ? 's' : ''}
+                  {filterMissingNames && <span className="ml-1.5 font-bold">✕</span>}
+                </button>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -378,7 +413,27 @@ export default function Members() {
                         <span className="font-mono font-medium text-gray-600 bg-gray-100 px-2 py-1 rounded">{member.memberCode}</span>
                       </td>
                       <td className="px-4 py-4">
-                        <span className="font-semibold text-gray-900">{member.memberName}</span>
+                        {member.memberName?.trim() ? (
+                          <div className="flex items-center space-x-2 group">
+                            <span className="font-semibold text-gray-900">{member.memberName}</span>
+                            <button
+                              onClick={() => handleEditClick(member)}
+                              className="text-gray-400 hover:text-bni-red opacity-0 group-hover:opacity-100 transition-opacity"
+                              title="Edit Name"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => handleEditClick(member)}
+                            className="inline-flex items-center text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-all shadow-2xs hover:scale-105"
+                            title="Click to enter name for this member"
+                          >
+                            <Plus className="w-3.5 h-3.5 mr-1 text-amber-600" />
+                            Enter Name (नाव टाका)
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-4">
                         <div className="flex items-center text-gray-700">
@@ -496,6 +551,378 @@ export default function Members() {
           }}
         />
       )}
+      
+      {isDeleteRangeModalOpen && (
+        <DeleteRangeModal 
+          isOpen={isDeleteRangeModalOpen}
+          onClose={() => setIsDeleteRangeModalOpen(false)}
+          members={members}
+          onSuccess={() => {
+            setIsDeleteRangeModalOpen(false);
+            fetchMembers();
+          }}
+        />
+      )}
+
+      {isExtraMembersModalOpen && (
+        <AddExtraMembersModal
+          isOpen={isExtraMembersModalOpen}
+          onClose={() => setIsExtraMembersModalOpen(false)}
+          members={members}
+          onSuccess={() => {
+            setIsExtraMembersModalOpen(false);
+            fetchMembers();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function DeleteRangeModal({ isOpen, onClose, members, onSuccess }) {
+  const [startCode, setStartCode] = useState('');
+  const [endCode, setEndCode] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const { success, error } = useToast();
+
+  const handleDelete = async () => {
+    const startStr = startCode.trim().toUpperCase();
+    const endStr = endCode.trim().toUpperCase();
+    
+    if (!startStr || !endStr) {
+      error("Please enter both start and end codes.");
+      return;
+    }
+
+    const parseCode = (code) => {
+      const match = code.match(/^([a-zA-Z]+)?(\d+)$/);
+      if (!match) return null;
+      return { prefix: match[1] || '', num: parseInt(match[2], 10) };
+    };
+
+    const sParsed = parseCode(startStr);
+    const eParsed = parseCode(endStr);
+
+    if (!sParsed || !eParsed) {
+      error("Invalid code format. Example: N1 to N100");
+      return;
+    }
+    
+    if (sParsed.prefix !== eParsed.prefix) {
+      error("Start and end codes must have the same prefix (e.g. N1 to N100)");
+      return;
+    }
+    
+    if (sParsed.num > eParsed.num) {
+      error("Start number must be less than or equal to end number");
+      return;
+    }
+
+    const membersToDelete = members.filter(m => {
+       const mParsed = parseCode(m.memberCode?.toUpperCase() || '');
+       if (!mParsed) return false;
+       if (mParsed.prefix !== sParsed.prefix) return false;
+       return mParsed.num >= sParsed.num && mParsed.num <= eParsed.num;
+    });
+
+    if (membersToDelete.length === 0) {
+      error("No members found in this range.");
+      return;
+    }
+
+    if (!window.confirm(`Are you sure you want to delete ${membersToDelete.length} members from ${startStr} to ${endStr}?`)) {
+      return;
+    }
+
+    setIsDeleting(true);
+    try {
+      const chunkSize = 400;
+      for (let i = 0; i < membersToDelete.length; i += chunkSize) {
+        const chunk = membersToDelete.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(m => {
+          batch.delete(doc(db, 'members', m.id));
+        });
+        await batch.commit();
+      }
+      success(`Successfully deleted ${membersToDelete.length} members.`);
+      onSuccess();
+    } catch (err) {
+       console.error(err);
+       error("Failed to delete members by range.");
+    } finally {
+       setIsDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 20 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 20 }}
+        className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+      >
+        <div className="p-6 border-b border-gray-100">
+          <h2 className="text-xl font-bold text-gray-900">Delete Members by Range</h2>
+          <p className="text-sm text-gray-500 mt-1">Easily delete a sequence of members (e.g. N1 to N100)</p>
+        </div>
+        <div className="p-6 space-y-4">
+          <div className="flex gap-4">
+            <div className="flex-1">
+              <label className="block text-sm font-medium text-gray-700 mb-1">From Code</label>
+              <Input 
+                placeholder="e.g. N1" 
+                value={startCode} 
+                onChange={e => setStartCode(e.target.value)} 
+              />
+            </div>
+            <div className="flex-1">
+              <label className="block text-sm font-medium text-gray-700 mb-1">To Code</label>
+              <Input 
+                placeholder="e.g. N100" 
+                value={endCode} 
+                onChange={e => setEndCode(e.target.value)} 
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-3 mt-6">
+            <Button variant="secondary" onClick={onClose} disabled={isDeleting}>Cancel</Button>
+            <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleDelete} disabled={isDeleting}>
+              {isDeleting ? "Deleting..." : "Delete Range"}
+            </Button>
+          </div>
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
+function AddExtraMembersModal({ isOpen, onClose, members, onSuccess }) {
+  const [chapters, setChapters] = useState([]);
+  const [selectedChapter, setSelectedChapter] = useState('');
+  const [customChapter, setCustomChapter] = useState('');
+  const [customPrefix, setCustomPrefix] = useState('');
+  const [count, setCount] = useState(5);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { success, error } = useToast();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    async function loadChapters() {
+      try {
+        const snap = await getDocs(collection(db, 'chapters'));
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        setChapters(list);
+        if (list.length > 0) {
+          setSelectedChapter(list[0].name);
+        } else {
+          setSelectedChapter('custom');
+        }
+      } catch (err) {
+        console.error("Failed to load chapters in extra modal", err);
+      }
+    }
+    loadChapters();
+  }, [isOpen]);
+
+  const getActiveChapterAndPrefix = () => {
+    if (selectedChapter === 'custom') {
+      const p = (customPrefix.trim() || customChapter.trim().charAt(0) || 'S').toUpperCase();
+      return { chapterName: customChapter.trim() || 'Custom Chapter', prefix: p };
+    }
+    const found = chapters.find(c => c.name === selectedChapter);
+    if (found) {
+      return {
+        chapterName: found.name,
+        prefix: (found.prefix || found.name.charAt(0)).toUpperCase()
+      };
+    }
+    return { chapterName: selectedChapter || 'General', prefix: (selectedChapter.charAt(0) || 'S').toUpperCase() };
+  };
+
+  const { chapterName, prefix } = getActiveChapterAndPrefix();
+
+  const maxExistingNum = useMemo(() => {
+    let max = 0;
+    members.forEach(m => {
+      const code = (m.memberCode || '').trim().toUpperCase();
+      if (code.startsWith(prefix)) {
+        const num = parseInt(code.substring(prefix.length), 10);
+        if (!isNaN(num) && num > max) max = num;
+      }
+    });
+    return max;
+  }, [members, prefix]);
+
+  const previewCodes = useMemo(() => {
+    const list = [];
+    const numCount = Math.min(Math.max(1, parseInt(count, 10) || 1), 100);
+    for (let i = 1; i <= numCount; i++) {
+      list.push(`${prefix}${maxExistingNum + i}`);
+    }
+    return list;
+  }, [prefix, maxExistingNum, count]);
+
+  const handleCreate = async () => {
+    const numCount = Math.min(Math.max(1, parseInt(count, 10) || 1), 100);
+    if (numCount < 1) {
+      error("Please enter a valid number of members.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const batch = writeBatch(db);
+      for (let i = 1; i <= numCount; i++) {
+        const code = `${prefix}${maxExistingNum + i}`;
+        const newRef = doc(collection(db, 'members'));
+        batch.set(newRef, {
+          memberCode: code,
+          memberName: '', // Blank name so admin can enter it later!
+          chapter: chapterName,
+          status: 'Active',
+          isCaptain: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      await batch.commit();
+      success(`Added ${numCount} extra members (${previewCodes[0]} to ${previewCodes[previewCodes.length - 1]}). You can enter names anytime.`);
+      onSuccess();
+    } catch (err) {
+      console.error(err);
+      error("Failed to add extra members.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 20 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 20 }}
+        className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+      >
+        <div className="p-6 border-b border-gray-100 flex items-center justify-between bg-gray-50/50">
+          <div className="flex items-center space-x-2">
+            <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">
+              <UserPlus className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-gray-900">Add Extra Members (एक्स्ट्रा मेंबर्स)</h2>
+              <p className="text-xs text-gray-500">Names can be entered later anytime</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Select Chapter</label>
+            <select
+              value={selectedChapter}
+              onChange={(e) => setSelectedChapter(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-bni-red focus:border-bni-red font-medium text-gray-800"
+            >
+              {chapters.map(c => (
+                <option key={c.id} value={c.name}>
+                  {c.name} (Prefix: {c.prefix} ➔ {c.prefix}1, {c.prefix}2...)
+                </option>
+              ))}
+              <option value="custom">Other / Custom Chapter</option>
+            </select>
+          </div>
+
+          {selectedChapter === 'custom' && (
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="block text-xs font-medium text-gray-600 mb-1">Chapter Name</label>
+                <Input
+                  placeholder="e.g. Sunrise"
+                  value={customChapter}
+                  onChange={e => setCustomChapter(e.target.value)}
+                  className="text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">Prefix</label>
+                <Input
+                  placeholder="e.g. S"
+                  value={customPrefix}
+                  onChange={e => setCustomPrefix(e.target.value.toUpperCase())}
+                  className="text-sm font-mono uppercase font-bold"
+                  maxLength={3}
+                />
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">How many extra members to add?</label>
+            <div className="flex items-center space-x-2">
+              {[1, 3, 5, 10, 20].map(n => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setCount(n)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                    count === n
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                  }`}
+                >
+                  +{n}
+                </button>
+              ))}
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                value={count}
+                onChange={e => setCount(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                className="w-20 text-center font-bold"
+              />
+            </div>
+          </div>
+
+          {/* Generated Codes Preview */}
+          <div className="bg-gray-50 rounded-xl p-3.5 border border-gray-200 space-y-1.5">
+            <div className="text-xs font-semibold text-gray-600 flex items-center justify-between">
+              <span>Will generate {previewCodes.length} member codes:</span>
+              <span className="font-mono text-blue-600 font-bold">
+                {previewCodes[0]} ... {previewCodes[previewCodes.length - 1]}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pt-1">
+              {previewCodes.map(c => (
+                <span key={c} className="px-2 py-0.5 bg-white border border-gray-200 rounded text-xs font-mono font-bold text-gray-800">
+                  {c}
+                </span>
+              ))}
+            </div>
+            <p className="text-[11px] text-gray-500 pt-1">
+              💡 Members will be created with their unique code. You can enter their full name later anytime by clicking &quot;Enter Name&quot; in the table.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-3 pt-3 border-t border-gray-100">
+            <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>Cancel</Button>
+            <Button 
+              className="bg-blue-600 hover:bg-blue-700 text-white" 
+              onClick={handleCreate} 
+              isLoading={isSubmitting}
+            >
+              Add {previewCodes.length} Extra Members
+            </Button>
+          </div>
+        </div>
+      </motion.div>
     </div>
   );
 }

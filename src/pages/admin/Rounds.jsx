@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { Card, CardHeader, CardContent } from '../../components/ui/Card';
 import {
-  Plus, Trash2, Users as UsersIcon, ShieldCheck, Download, RefreshCw, Layers, Printer
+  Plus, Trash2, Users as UsersIcon, ShieldCheck, Download, RefreshCw, Layers, Printer, Settings2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, doc, deleteDoc, setDoc, query, orderBy, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, deleteDoc, setDoc, query, orderBy, writeBatch } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { generateRoundAssignments } from '../../utils/shuffler';
@@ -15,6 +16,8 @@ export default function Rounds() {
   const [rounds, setRounds] = useState([]);
   const [tables, setTables] = useState([]);
   const [members, setMembers] = useState([]);
+  const [chapters, setChapters] = useState([]);
+  const [tableCapacity, setTableCapacity] = useState(6);
 
   const [selectedRound, setSelectedRound] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -26,26 +29,33 @@ export default function Rounds() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // 1. Fetch Rounds
-      const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
-      const roundsSnap = await getDocs(roundsQuery);
+      const [roundsSnap, tablesSnap, membersSnap, chaptersSnap, settingsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'))),
+        getDocs(collection(db, 'tables')),
+        getDocs(query(collection(db, 'members'))),
+        getDocs(collection(db, 'chapters')),
+        getDoc(doc(db, 'settings', 'meeting'))
+      ]);
+
       const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-      // 2. Fetch Tables
-      const tablesSnap = await getDocs(collection(db, 'tables'));
       const tablesData = tablesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
       tablesData.sort((a, b) => {
         return a.tableName.localeCompare(b.tableName, undefined, { numeric: true, sensitivity: 'base' });
       });
 
-      // 3. Fetch Active Members
-      const membersQuery = query(collection(db, 'members'));
-      const membersSnap = await getDocs(membersQuery);
       const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const chaptersData = chaptersSnap.docs.map(d => ({ id: d.id, membersPerTable: 2, ...d.data() }));
+      chaptersData.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      if (settingsSnap.exists() && settingsSnap.data()?.tableCapacity) {
+        setTableCapacity(settingsSnap.data().tableCapacity);
+      }
 
       setRounds(roundsData);
       setTables(tablesData);
       setMembers(membersData);
+      setChapters(chaptersData);
 
       if (roundsData.length > 0) {
         setSelectedRound(roundsData[roundsData.length - 1]);
@@ -75,8 +85,20 @@ export default function Rounds() {
 
       const nextRoundNum = rounds.length > 0 ? rounds[rounds.length - 1].roundNumber + 1 : 1;
 
-      // Run the Shuffler!
-      const result = generateRoundAssignments(tables, members, rounds);
+      // Build chapterQuotas from configured chapters
+      const chapterQuotas = {};
+      chapters.forEach(c => {
+        const p = (c.prefix || c.name?.charAt(0) || '').toUpperCase();
+        if (p) {
+          chapterQuotas[p] = parseInt(c.membersPerTable, 10) || 2;
+        }
+      });
+
+      // Run the Shuffler with configured table capacity & chapter quotas!
+      const result = generateRoundAssignments(tables, members, rounds, {
+        tableCapacity: parseInt(tableCapacity, 10) || 6,
+        chapterQuotas
+      });
 
       const newRound = {
         roundNumber: nextRoundNum,
@@ -136,21 +158,24 @@ export default function Rounds() {
       }
     });
 
+    const parseCode = (code) => {
+      const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
+      return {
+        prefix: match?.[1] || '',
+        num: match?.[2] ? parseInt(match[2], 10) : 0
+      };
+    };
+
     const sortedMembers = [...members].sort((a, b) => {
       const aCode = a.memberCode || '';
       const bCode = b.memberCode || '';
       if (!aCode && !bCode) return 0;
       if (!aCode) return 1;
       if (!bCode) return -1;
-      const prefixOrder = { 'S': 1, 'N': 2, 'E': 3 };
-      const aPrefix = aCode.charAt(0).toUpperCase();
-      const bPrefix = bCode.charAt(0).toUpperCase();
-      const aOrder = prefixOrder[aPrefix] || 99;
-      const bOrder = prefixOrder[bPrefix] || 99;
-      if (aOrder !== bOrder) return aOrder - bOrder;
-      const aNum = parseInt(aCode.substring(1), 10) || 0;
-      const bNum = parseInt(bCode.substring(1), 10) || 0;
-      if (aNum !== bNum) return aNum - bNum;
+      const aP = parseCode(aCode);
+      const bP = parseCode(bCode);
+      if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
+      if (aP.num !== bP.num) return aP.num - bP.num;
       return aCode.localeCompare(bCode);
     });
 
@@ -180,6 +205,31 @@ export default function Rounds() {
             Generate Next Round
           </Button>
         </div>
+      </div>
+
+      {/* Active Meeting Table Configuration Bar */}
+      <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 print:hidden">
+        <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+          <span className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center">
+            <Settings2 className="w-3.5 h-3.5 mr-1 text-gray-400" />
+            Table Rules:
+          </span>
+          <span className="px-2.5 py-1 bg-red-50 text-bni-red border border-red-200 rounded-lg text-xs font-bold font-mono">
+            Table Size: {tableCapacity}
+          </span>
+          {chapters.length > 0 ? (
+            chapters.map(c => (
+              <span key={c.id} className="px-2.5 py-1 bg-gray-50 text-gray-700 border border-gray-200 rounded-lg text-xs font-medium">
+                <b>{c.prefix || c.name?.charAt(0)}</b>: {c.membersPerTable || 2} / table
+              </span>
+            ))
+          ) : (
+            <span className="text-xs text-gray-400 italic">No chapter quotas set</span>
+          )}
+        </div>
+        <Link to="/admin/chapters" className="text-xs text-bni-red hover:text-red-700 font-semibold underline shrink-0">
+          Change Table Rules in Chapters →
+        </Link>
       </div>
 
       {loading ? (

@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import SeedAdmin from './pages/SeedAdmin';
 import AdminLayout from './components/layout/AdminLayout';
 import AdminDashboard from './pages/admin/AdminDashboard';
+import Chapters from './pages/admin/Chapters';
 import Members from './pages/admin/Members';
 import Tables from './pages/admin/Tables';
 import Rounds from './pages/admin/Rounds';
@@ -33,6 +34,7 @@ function App() {
               }
             >
               <Route index element={<AdminDashboard />} />
+              <Route path="chapters" element={<Chapters />} />
               <Route path="members" element={<Members />} />
               <Route path="tables" element={<Tables />} />
               <Route path="rounds" element={<Rounds />} />

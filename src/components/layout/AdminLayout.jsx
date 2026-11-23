@@ -3,6 +3,7 @@ import { Outlet, Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   LayoutDashboard,
+  Building2,
   Users,
   UserCog,
   LogOut,
@@ -12,6 +13,7 @@ import { cn } from '../../utils/cn';
 
 const navigation = [
   { name: 'Dashboard', href: '/admin', icon: LayoutDashboard },
+  { name: 'Chapters', href: '/admin/chapters', icon: Building2 },
   { name: 'Members', href: '/admin/members', icon: Users },
   { name: 'Tables', href: '/admin/tables', icon: LayoutDashboard },
   { name: 'Rounds', href: '/admin/rounds', icon: LayoutDashboard },

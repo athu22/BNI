@@ -1,19 +1,57 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { collection, doc, writeBatch, query, where, getDocs } from 'firebase/firestore';
+import { collection, doc, writeBatch, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Button } from './ui/Button';
-import { X, UploadCloud, AlertCircle, CheckCircle2, FileSpreadsheet } from 'lucide-react';
+import { Input } from './ui/Input';
+import { 
+  X, UploadCloud, AlertCircle, CheckCircle2, FileSpreadsheet, Building2, Plus, Hash 
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
-export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
+export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselectedChapter = null }) {
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0); // 0 to 100
   const [results, setResults] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   
+  // Chapter State
+  const [chapters, setChapters] = useState([]);
+  const [selectedChapterId, setSelectedChapterId] = useState('');
+  const [isNewChapterMode, setIsNewChapterMode] = useState(false);
+  const [newChapterName, setNewChapterName] = useState('');
+  const [newChapterPrefix, setNewChapterPrefix] = useState('');
+  const [newChapterMembersPerTable, setNewChapterMembersPerTable] = useState(2);
+
   const fileInputRef = useRef(null);
+
+  // Fetch chapters when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+
+    async function loadChapters() {
+      try {
+        const snap = await getDocs(collection(db, 'chapters'));
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        setChapters(list);
+
+        if (preselectedChapter) {
+          setSelectedChapterId(preselectedChapter.id);
+        } else if (list.length > 0) {
+          setSelectedChapterId(list[0].id);
+        } else {
+          setSelectedChapterId('');
+          setIsNewChapterMode(true);
+        }
+      } catch (err) {
+        console.error("Failed to load chapters in modal", err);
+      }
+    }
+
+    loadChapters();
+  }, [isOpen, preselectedChapter]);
 
   if (!isOpen) return null;
 
@@ -45,83 +83,224 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
     }
   };
 
-  const validateRow = (row) => {
-    const hasName = !!(row['Name'] || row['Member Name']);
-    const hasChapter = !!(row['Chapter'] || row['Chapter Name']);
-    return hasName && hasChapter;
+  const handleNewChapterNameChange = (e) => {
+    const val = e.target.value;
+    const autoPrefix = val.trim().charAt(0).toUpperCase();
+    setNewChapterName(val);
+    if (!newChapterPrefix || newChapterPrefix === newChapterName.trim().charAt(0).toUpperCase()) {
+      setNewChapterPrefix(autoPrefix);
+    }
   };
 
-  const generateMemberCode = () => {
-    return 'M-' + Math.random().toString(36).substring(2, 8).toUpperCase();
+  // Get active chapter info
+  const activeChapterInfo = () => {
+    if (isNewChapterMode) {
+      const p = (newChapterPrefix.trim() || newChapterName.trim().charAt(0) || 'S').toUpperCase();
+      return {
+        name: newChapterName.trim() || 'New Chapter',
+        prefix: p
+      };
+    }
+    if (selectedChapterId === 'auto') {
+      return {
+        name: 'Auto-detect from Excel',
+        prefix: 'First letter of chapter'
+      };
+    }
+    const found = chapters.find(c => c.id === selectedChapterId);
+    if (found) {
+      return {
+        name: found.name,
+        prefix: (found.prefix || found.name.charAt(0)).toUpperCase()
+      };
+    }
+    return { name: 'Default', prefix: 'S' };
   };
 
   const handleImport = async () => {
     if (!file) return;
 
+    if (isNewChapterMode && !newChapterName.trim()) {
+      alert("Please enter a Chapter Name for this meeting.");
+      return;
+    }
+
     setLoading(true);
     setProgress(10);
     try {
+      // 1. If user typed a new chapter inline, create it in chapters collection
+      let targetChapterName = '';
+      let targetChapterPrefix = '';
+
+      if (isNewChapterMode) {
+        targetChapterName = newChapterName.trim();
+        targetChapterPrefix = (newChapterPrefix.trim() || newChapterName.trim().charAt(0)).toUpperCase();
+
+        const chapterDocRef = doc(collection(db, 'chapters'));
+        await setDoc(chapterDocRef, {
+          name: targetChapterName,
+          prefix: targetChapterPrefix,
+          membersPerTable: parseInt(newChapterMembersPerTable, 10) || 2,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      } else if (selectedChapterId && selectedChapterId !== 'auto') {
+        const found = chapters.find(c => c.id === selectedChapterId);
+        if (found) {
+          targetChapterName = found.name;
+          targetChapterPrefix = (found.prefix || found.name.charAt(0)).toUpperCase();
+        }
+      }
+
       const data = await file.arrayBuffer();
       setProgress(30);
       
       const workbook = XLSX.read(data, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[firstSheetName];
-      const jsonData = XLSX.utils.sheet_to_json(worksheet);
+      const rawData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
       let successCount = 0;
       let duplicateCount = 0;
       let failedCount = 0;
+      let totalRowsParsed = 0;
       
       setProgress(50);
       
       const batch = writeBatch(db);
       const membersRef = collection(db, 'members');
 
-      // Optimization: Fetch all members first for faster duplicate checking (if memory allows)
-      // For large lists, doing individual queries inside the loop is very slow. 
-      // But we will batch queries or just do individual since it's typically < 500 records.
-      
-      // Let's get existing member codes to avoid duplicate querying for every row
       const existingDocs = await getDocs(membersRef);
       const existingMembers = existingDocs.docs.map(d => d.data());
       
+      // Calculate max number for every prefix in existing database
+      // e.g. { 'S': 60, 'A': 25, 'N': 10 }
+      const prefixMaxNums = {};
+      existingMembers.forEach(m => {
+        if (m.memberCode) {
+          const match = m.memberCode.trim().match(/^([a-zA-Z]+)(\d+)$/);
+          if (match) {
+            const p = match[1].toUpperCase();
+            const num = parseInt(match[2], 10);
+            if (!isNaN(num) && num > (prefixMaxNums[p] || 0)) {
+              prefixMaxNums[p] = num;
+            }
+          }
+        }
+      });
+      
       setProgress(70);
 
-      for (const rawRow of jsonData) {
-        // Normalize keys
-        const row = {};
-        for (const key in rawRow) {
-          if (rawRow.hasOwnProperty(key)) {
-            row[key.trim()] = rawRow[key];
+      // Find header row index
+      let headerRowIndex = -1;
+      let headers = [];
+      for (let i = 0; i < Math.min(rawData.length, 20); i++) {
+        const rowArr = rawData[i] || [];
+        const rowStrs = rowArr.map(c => String(c || '').toLowerCase().trim());
+        if (rowStrs.some(s => s.includes('name') || s.includes('mobile') || s.includes('contact') || s === 'member')) {
+           headerRowIndex = i;
+           headers = rowStrs;
+           break;
+        }
+      }
+
+      let useIndexFallback = false;
+      if (headerRowIndex === -1) {
+        headerRowIndex = -1; 
+        useIndexFallback = true;
+      }
+
+      for (let i = headerRowIndex + 1; i < rawData.length; i++) {
+        const rowArr = rawData[i];
+        if (!rowArr || rowArr.length === 0 || rowArr.every(c => !String(c).trim())) continue;
+        
+        totalRowsParsed++;
+
+        let memberName = '';
+        let phoneStr = '';
+        let rowChapterStr = targetChapterName || '';
+        let memberCodeStr = '';
+        let srNoStr = '';
+        let providedCode = false;
+
+        if (useIndexFallback) {
+           if (rowArr.length > 1 && !isNaN(parseInt(rowArr[0])) && String(rowArr[0]).length < 5) {
+             srNoStr = String(rowArr[0]).trim();
+             memberName = String(rowArr[1] || '').trim();
+             phoneStr = String(rowArr[2] || '').trim();
+           } else {
+             memberName = String(rowArr[0] || '').trim();
+             phoneStr = String(rowArr[1] || '').trim();
+           }
+        } else {
+          for (let j = 0; j < headers.length; j++) {
+             const header = headers[j];
+             const val = String(rowArr[j] || '').trim();
+             if (!header || !val) continue;
+
+             if (header.includes('name') || header === 'member') {
+                if (!memberName) memberName = val; 
+             } else if (header.includes('mobile') || header.includes('phone') || header.includes('contact')) {
+                if (!phoneStr) phoneStr = val;
+             } else if (header.includes('chapter')) {
+                if (!rowChapterStr) rowChapterStr = val;
+             } else if (header === 'column1' || header.includes('code')) {
+                if (!memberCodeStr) {
+                  memberCodeStr = val;
+                  providedCode = true;
+                }
+             } else if (header.includes('sr') || header === 'no' || header === 'no.' || header.includes('serial')) {
+                if (!srNoStr) {
+                  srNoStr = val;
+                }
+             }
           }
         }
 
-        if (!validateRow(row)) {
-          failedCount++;
-          continue;
+        if (!rowChapterStr) {
+          rowChapterStr = targetChapterName || 'No Chapter';
         }
 
-        const memberName = String(row['Name'] || row['Member Name'] || '').trim();
-        const chapterStr = String(row['Chapter'] || row['Chapter Name'] || '').trim();
-        const memberCodeStr = String(row['Column1'] || row['Member Code'] || '').trim() || generateMemberCode();
+        // Determine effective prefix for this row
+        let effectivePrefix = targetChapterPrefix;
+        if (!effectivePrefix) {
+          if (rowChapterStr && rowChapterStr !== 'No Chapter') {
+            const matched = chapters.find(c => c.name?.toLowerCase() === rowChapterStr.toLowerCase());
+            effectivePrefix = matched?.prefix || rowChapterStr.trim().charAt(0).toUpperCase();
+          } else {
+            effectivePrefix = 'S';
+          }
+        }
+
+        // Generate Member Code: [Prefix][Number], e.g. S1, A1...
+        if (!memberCodeStr) {
+          if (srNoStr && !isNaN(parseInt(srNoStr))) {
+            const srNum = parseInt(srNoStr, 10);
+            memberCodeStr = `${effectivePrefix}${srNum}`;
+            prefixMaxNums[effectivePrefix] = Math.max(prefixMaxNums[effectivePrefix] || 0, srNum);
+          } else {
+            prefixMaxNums[effectivePrefix] = (prefixMaxNums[effectivePrefix] || 0) + 1;
+            memberCodeStr = `${effectivePrefix}${prefixMaxNums[effectivePrefix]}`;
+          }
+        }
         
-        if (!memberName || !chapterStr) {
+        if (!memberName) {
           failedCount++;
           continue;
         }
 
         // Duplicate Check 1: Exact Member Code match
         const isCodeDuplicate = existingMembers.some(m => m.memberCode === memberCodeStr);
-        if (isCodeDuplicate && row['Column1']) {
+        if (isCodeDuplicate && providedCode) {
           duplicateCount++;
           continue;
         }
 
         // Duplicate Check 2: Same Name within the Same Chapter
         const isNameDuplicate = existingMembers.some(m => 
-          m.memberName.toLowerCase() === memberName.toLowerCase() && 
-          m.chapter.toLowerCase() === chapterStr.toLowerCase()
+          m.memberName?.toLowerCase() === memberName.toLowerCase() && 
+          m.chapter?.toLowerCase() === rowChapterStr.toLowerCase() &&
+          rowChapterStr !== 'No Chapter'
         );
         
         if (isNameDuplicate) {
@@ -129,20 +308,21 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
           continue;
         }
 
-        // Add to our local cache for the next iteration of the loop so we catch duplicates IN the excel itself
         existingMembers.push({
           memberCode: memberCodeStr,
           memberName: memberName,
-          chapter: chapterStr
+          chapter: rowChapterStr,
+          phoneNumber: phoneStr
         });
 
         const newMemberRef = doc(membersRef);
         batch.set(newMemberRef, {
           memberCode: memberCodeStr,
           memberName: memberName,
-          chapter: chapterStr,
-          isCaptain: false, // Default
-          status: 'Active', // Default
+          chapter: rowChapterStr,
+          phoneNumber: phoneStr,
+          isCaptain: false,
+          status: 'Active',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         });
@@ -158,7 +338,7 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
       setProgress(100);
 
       setResults({
-        total: jsonData.length,
+        total: totalRowsParsed,
         success: successCount,
         duplicates: duplicateCount,
         failed: failedCount
@@ -176,29 +356,43 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
     }
   };
 
+  const currInfo = activeChapterInfo();
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100"
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 max-h-[92vh] flex flex-col"
       >
-        <div className="flex items-center justify-between p-6 border-b border-gray-100 bg-gray-50/50">
-          <h2 className="text-xl font-semibold text-gray-900">Import Members</h2>
-          <button onClick={onClose} disabled={loading} className="text-gray-400 hover:text-gray-500 transition-colors disabled:opacity-50">
+        <div className="flex items-center justify-between p-6 border-b border-gray-100 bg-gray-50/50 shrink-0">
+          <div className="flex items-center space-x-2">
+            <div className="w-8 h-8 rounded-lg bg-red-100 text-bni-red flex items-center justify-center">
+              <UploadCloud className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-gray-900">Import Members (Excel / CSV)</h2>
+              <p className="text-xs text-gray-500">Auto-assigns chapter codes like S1, A1...</p>
+            </div>
+          </div>
+          <button 
+            onClick={onClose} 
+            disabled={loading} 
+            className="text-gray-400 hover:text-gray-500 transition-colors disabled:opacity-50"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 bg-white relative">
+        <div className="p-6 bg-white relative overflow-y-auto flex-1 space-y-5">
           
           {/* Progress Overlay */}
           {loading && (
-            <div className="absolute inset-0 bg-white/80 backdrop-blur-sm z-10 flex flex-col items-center justify-center p-8">
+            <div className="absolute inset-0 bg-white/90 backdrop-blur-sm z-10 flex flex-col items-center justify-center p-8">
                <div className="w-full max-w-xs">
                  <div className="flex justify-between text-sm font-medium text-gray-700 mb-2">
-                   <span>Processing Excel...</span>
+                   <span>Processing File...</span>
                    <span>{progress}%</span>
                  </div>
                  <div className="w-full bg-gray-200 rounded-full h-2.5 overflow-hidden">
@@ -215,53 +409,141 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
           )}
 
           {!results ? (
-            <div className="space-y-6">
+            <div className="space-y-5">
+              
+              {/* Chapter Selection Box */}
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center">
+                    <Building2 className="w-4 h-4 mr-1.5 text-bni-red" />
+                    Meeting Chapter
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsNewChapterMode(!isNewChapterMode);
+                      if (!isNewChapterMode) setSelectedChapterId('');
+                    }}
+                    className="text-xs text-bni-red font-semibold hover:underline flex items-center"
+                  >
+                    {isNewChapterMode ? "Select Existing Chapter" : "+ Add New Chapter"}
+                  </button>
+                </div>
+
+                {!isNewChapterMode ? (
+                  <div>
+                    <select
+                      value={selectedChapterId}
+                      onChange={(e) => setSelectedChapterId(e.target.value)}
+                      className="block w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-bni-red focus:border-bni-red font-medium text-gray-800"
+                    >
+                      {chapters.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} — ({c.prefix}1, {c.prefix}2... | {c.membersPerTable || 2} per table)
+                        </option>
+                      ))}
+                      <option value="auto">Auto-detect from Excel 'Chapter' Column</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-4 gap-2">
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                          Chapter Name
+                        </label>
+                        <Input
+                          placeholder="e.g. Sunrise, Achievers"
+                          value={newChapterName}
+                          onChange={handleNewChapterNameChange}
+                          className="text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                          Prefix
+                        </label>
+                        <Input
+                          placeholder="e.g. S, A"
+                          value={newChapterPrefix}
+                          onChange={(e) => setNewChapterPrefix(e.target.value.toUpperCase())}
+                          className="text-sm font-mono uppercase font-bold"
+                          maxLength={3}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-gray-600 mb-1" title="Members per Table">
+                          Per Table
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={newChapterMembersPerTable}
+                          onChange={(e) => setNewChapterMembersPerTable(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          className="text-sm text-center font-bold"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Live Preview of Code generation */}
+                <div className="flex items-center justify-between text-xs pt-1 px-1 text-gray-600 border-t border-gray-200">
+                  <span>Codes will be generated as:</span>
+                  <span className="font-mono font-bold text-bni-red bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                    {currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3...
+                  </span>
+                </div>
+              </div>
+
+              {/* Drag & Drop File Zone */}
               <div 
-                className={`border-2 border-dashed rounded-xl p-8 text-center transition-all duration-200 group
+                className={`border-2 border-dashed rounded-xl p-6 text-center transition-all duration-200 group
                   ${isDragging ? 'border-bni-red bg-red-50/50' : 'border-gray-200 hover:border-red-200 hover:bg-red-50/30 cursor-pointer'}`}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
                 onClick={() => !loading && fileInputRef.current?.click()}
               >
-                <div className="bg-gray-50 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-white transition-colors">
+                <div className="bg-gray-50 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-white transition-colors">
                   {file ? (
-                    <FileSpreadsheet className="w-8 h-8 text-green-500" />
+                    <FileSpreadsheet className="w-6 h-6 text-green-500" />
                   ) : (
-                    <UploadCloud className={`w-8 h-8 ${isDragging ? 'text-bni-red' : 'text-gray-400 group-hover:text-bni-red'}`} />
+                    <UploadCloud className={`w-6 h-6 ${isDragging ? 'text-bni-red' : 'text-gray-400 group-hover:text-bni-red'}`} />
                   )}
                 </div>
-                <p className="text-sm font-medium text-gray-900">
-                  {file ? file.name : "Drag and drop your Excel file here"}
+                <p className="text-sm font-semibold text-gray-900">
+                  {file ? file.name : "Drag and drop your Excel or CSV file here"}
                 </p>
                 <p className="text-xs text-gray-500 mt-1">
-                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "or click to browse (.xlsx, .xls)"}
+                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "or click to browse (.xlsx, .xls, .csv)"}
                 </p>
                 <input 
                   type="file" 
-                  ref={fileInputRef}
+                  ref={fileInputRef} 
                   onChange={handleFileChange} 
-                  accept=".xlsx, .xls"
+                  accept=".xlsx, .xls, .csv, text/csv, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   className="hidden"
                 />
               </div>
 
-              <div className="bg-blue-50/50 rounded-xl p-4 flex items-start border border-blue-100">
-                <AlertCircle className="w-5 h-5 text-blue-500 mt-0.5 mr-3 shrink-0" />
-                <div className="text-sm text-blue-800">
-                  <p className="font-semibold mb-1 text-blue-900">Expected Columns:</p>
-                  <p className="text-blue-700 leading-relaxed font-mono bg-white px-2 py-1 rounded inline-block mt-1">Timestamp, Name, Chapter, Column1</p>
-                  <ul className="text-xs mt-3 text-blue-700 space-y-1 list-disc pl-4">
-                    <li><b>Timestamp</b> is ignored.</li>
-                    <li><b>Column1</b> becomes the Member Code.</li>
-                    <li>Duplicates in a Chapter are skipped.</li>
-                  </ul>
+              {/* Information Note */}
+              <div className="bg-blue-50/60 rounded-xl p-3.5 flex items-start border border-blue-100">
+                <AlertCircle className="w-4 h-4 text-blue-500 mt-0.5 mr-2.5 shrink-0" />
+                <div className="text-xs text-blue-800 space-y-1">
+                  <p className="font-semibold text-blue-900">Excel / CSV Column Guidelines:</p>
+                  <p className="text-blue-700">Columns: <b>Sr. No.</b>, <b>Name</b>, <b>Mobile Number</b></p>
+                  <p className="text-gray-600">
+                    If file has <b>Sr. No. 1, 2, 3</b>, codes will be <b>{currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3</b>.
+                  </p>
                 </div>
               </div>
 
+              {/* Action Buttons */}
               <div className="flex justify-end space-x-3 pt-2">
                 <Button variant="outline" onClick={onClose} className="w-24">Cancel</Button>
-                <Button onClick={handleImport} disabled={!file || loading} className="w-32">
+                <Button onClick={handleImport} disabled={!file || loading} className="w-36">
                   Import Data
                 </Button>
               </div>
@@ -277,7 +559,7 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess }) {
                   <CheckCircle2 className="w-8 h-8 text-green-600" />
                 </div>
                 <h3 className="text-xl font-semibold text-gray-900">Import Complete</h3>
-                <p className="text-sm text-gray-500 mt-1">Your excel file has been processed.</p>
+                <p className="text-sm text-gray-500 mt-1">Members imported for chapter: <b>{currInfo.name}</b></p>
               </motion.div>
 
               <div className="grid grid-cols-2 gap-4">

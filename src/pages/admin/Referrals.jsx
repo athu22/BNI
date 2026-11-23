@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
-import { Search, Handshake, Users, Plus, X, Calendar, UserPlus, Download } from 'lucide-react';
+import { Search, Handshake, Users, Plus, X, Calendar, UserPlus, Download, Trash2, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, addDoc, query, orderBy, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, addDoc, query, orderBy, serverTimestamp, writeBatch, deleteField } from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { db } from '../../lib/firebase';
@@ -15,9 +15,12 @@ export default function Referrals() {
   const [manualReferrals, setManualReferrals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [chapterFilter, setChapterFilter] = useState('');
 
   const [selectedMember, setSelectedMember] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isClearModalOpen, setIsClearModalOpen] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
 
   const { success, error } = useToast();
 
@@ -26,7 +29,7 @@ export default function Referrals() {
     try {
       const membersSnap = await getDocs(collection(db, 'members'));
       const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      
+
       const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
       const roundsSnap = await getDocs(roundsQuery);
       const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -83,13 +86,35 @@ export default function Referrals() {
 
   const aggregated = getAggregatedReferrals();
 
-  const filteredMembers = members.filter(m => 
-    (m.memberName || '').toLowerCase().includes(searchQuery.toLowerCase()) || 
+  const parseCode = (code) => {
+    const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
+    return {
+      prefix: match?.[1] || '',
+      num: match?.[2] ? parseInt(match[2], 10) : 0
+    };
+  };
+
+  const uniqueChapters = Array.from(new Set(members.map(m => m.chapter).filter(Boolean))).sort();
+
+  const allowedMembers = members.filter(m => {
+    if (!m.memberCode) return false;
+    if (chapterFilter && m.chapter !== chapterFilter) return false;
+    return true;
+  });
+
+  const filteredMembers = allowedMembers.filter(m =>
+    (m.memberName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     (m.memberCode || '').toLowerCase().includes(searchQuery.toLowerCase())
   ).sort((a, b) => {
     const countA = aggregated[a.id]?.length || 0;
     const countB = aggregated[b.id]?.length || 0;
-    return countB - countA; // Sort by most referrals first
+    if (countB !== countA) {
+      return countB - countA; // Sort by most referrals first
+    }
+    const aP = parseCode(a.memberCode);
+    const bP = parseCode(b.memberCode);
+    if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
+    return aP.num - bP.num;
   });
 
   const getMemberName = (id) => {
@@ -97,51 +122,89 @@ export default function Referrals() {
     return m ? m.memberName : 'Unknown Member';
   };
 
+  const handleClearAllReferrals = async () => {
+    setIsClearing(true);
+    try {
+      const batch = writeBatch(db);
+
+      const manualSnap = await getDocs(collection(db, 'manual_referrals'));
+      manualSnap.forEach((docSnap) => {
+        batch.delete(docSnap.ref);
+      });
+
+      const roundsSnap = await getDocs(collection(db, 'rounds'));
+      roundsSnap.forEach((docSnap) => {
+        batch.update(docSnap.ref, { referrals: deleteField() });
+      });
+
+      await batch.commit();
+
+      success("All referrals have been cleared successfully.");
+      setIsClearModalOpen(false);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+      error("Failed to clear referrals");
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
   const handleExportPDF = () => {
     const doc = new jsPDF();
-    
+
+    const sortedMembers = [...allowedMembers].sort((a, b) => {
+      const aP = parseCode(a.memberCode);
+      const bP = parseCode(b.memberCode);
+      if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
+      return aP.num - bP.num;
+    });
+
+    let totalReferrals = 0;
+    sortedMembers.forEach(member => {
+      totalReferrals += (aggregated[member.id] || []).length;
+    });
+
     doc.setFontSize(18);
     doc.text("Referrals Report", 14, 22);
-    
+
     doc.setFontSize(11);
     doc.setTextColor(100);
-    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 30);
+    doc.text(`Total Referrals: ${totalReferrals}`, 14, 30);
+    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 36);
 
     const tableData = [];
     let srNo = 1;
 
-    const getOrder = (code) => {
-      const c = code.toUpperCase();
-      if (c.startsWith('S')) return 1;
-      if (c.startsWith('N')) return 2;
-      if (c.startsWith('E')) return 3;
-      return 4;
-    };
 
-    const sortedMembers = [...members].sort((a, b) => {
-      const codeA = a.memberCode || '';
-      const codeB = b.memberCode || '';
-      const orderA = getOrder(codeA);
-      const orderB = getOrder(codeB);
-      if (orderA !== orderB) return orderA - orderB;
-      return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
-    });
 
     sortedMembers.forEach(member => {
       const refs = aggregated[member.id] || [];
       if (refs.length > 0) {
         refs.forEach((ref, index) => {
           const giver = members.find(m => m.id === ref.giverId);
+          let giverText = 'Unknown (-)';
+          if (giver) {
+             let gCode = giver.memberCode || '-';
+             if (gCode.toUpperCase().startsWith('N')) {
+               gCode = gCode.substring(1);
+             }
+             giverText = `${giver.memberName} (${gCode})`;
+             if (giver.phoneNumber) {
+               giverText += ` - ${giver.phoneNumber}`;
+             }
+          }
+
           if (index === 0) {
             tableData.push([
               { content: srNo++, rowSpan: refs.length, styles: { valign: 'middle' } },
               { content: `${member.memberName} (${member.memberCode || '-'})`, rowSpan: refs.length, styles: { valign: 'middle', fontStyle: 'bold' } },
-              `${giver ? giver.memberName : 'Unknown'} (${giver ? giver.memberCode || '-' : '-'})`,
+              giverText,
               ref.source
             ]);
           } else {
             tableData.push([
-              `${giver ? giver.memberName : 'Unknown'} (${giver ? giver.memberCode || '-' : '-'})`,
+              giverText,
               ref.source
             ]);
           }
@@ -157,7 +220,7 @@ export default function Referrals() {
     });
 
     autoTable(doc, {
-      startY: 35,
+      startY: 42,
       head: [['Sr No', 'Receiver (Got Referral)', 'Giver (Gave Referral)', 'Source']],
       body: tableData,
       theme: 'grid',
@@ -176,34 +239,56 @@ export default function Referrals() {
           <h1 className="text-2xl font-bold tracking-tight text-gray-900">Global Referrals</h1>
           <p className="text-sm text-gray-500">Track and manage all referrals received by members.</p>
         </div>
-        <Button onClick={handleExportPDF} className="flex items-center gap-2">
-          <Download className="w-4 h-4" />
-          Export to PDF
-        </Button>
+        <div className="flex gap-2">
+          <Button onClick={() => setIsClearModalOpen(true)} className="flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white">
+            <Trash2 className="w-4 h-4" />
+            Clear All Referrals
+          </Button>
+          <Button onClick={handleExportPDF} className="flex items-center gap-2">
+            <Download className="w-4 h-4" />
+            Export to PDF
+          </Button>
+        </div>
       </div>
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
-        <div className="relative max-w-md">
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex flex-col sm:flex-row gap-4 items-center justify-between">
+        <div className="relative max-w-md w-full">
           <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
             <Search className="h-5 w-5 text-gray-400" />
           </div>
           <input
             type="text"
             className="block w-full pl-10 pr-3 py-2 border border-gray-300 rounded-lg leading-5 bg-white placeholder-gray-500 focus:outline-none focus:placeholder-gray-400 focus:ring-1 focus:ring-bni-red focus:border-bni-red sm:text-sm transition-colors"
-            placeholder="Search by name or code..."
+            placeholder="Search by name or code (e.g. S1, A1)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
+
+        {uniqueChapters.length > 0 && (
+          <div className="flex items-center space-x-2 w-full sm:w-auto">
+            <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider shrink-0">Chapter:</span>
+            <select
+              value={chapterFilter}
+              onChange={(e) => setChapterFilter(e.target.value)}
+              className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-bni-red focus:border-bni-red font-medium text-gray-700"
+            >
+              <option value="">All Chapters</option>
+              {uniqueChapters.map(chap => (
+                <option key={chap} value={chap}>{chap}</option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {Array.from({ length: 6 }).map((_, i) => (
-             <div key={i} className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100 h-32">
-               <Skeleton className="h-6 w-3/4 mb-4" />
-               <Skeleton className="h-4 w-1/2" />
-             </div>
+            <div key={i} className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100 h-32">
+              <Skeleton className="h-6 w-3/4 mb-4" />
+              <Skeleton className="h-4 w-1/2" />
+            </div>
           ))}
         </div>
       ) : (
@@ -227,7 +312,7 @@ export default function Referrals() {
                   </div>
                   <div className="text-xs text-gray-500 mb-4 font-mono">{member.memberCode} • {member.chapter}</div>
                 </div>
-                
+
                 <div className="flex items-center justify-between pt-3 border-t border-gray-50 mt-auto">
                   <div className="flex items-center text-sm font-medium text-gray-600">
                     <Handshake className="w-4 h-4 mr-1.5 text-gray-400" />
@@ -244,7 +329,7 @@ export default function Referrals() {
       )}
 
       {isModalOpen && selectedMember && (
-        <MemberReferralsModal 
+        <MemberReferralsModal
           isOpen={isModalOpen}
           onClose={() => setIsModalOpen(false)}
           member={selectedMember}
@@ -253,6 +338,47 @@ export default function Referrals() {
           onSuccess={fetchData}
         />
       )}
+
+      {/* Clear Referrals Modal */}
+      <AnimatePresence>
+        {isClearModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+            >
+              <div className="p-6">
+                <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center mb-4 mx-auto">
+                  <AlertTriangle className="w-6 h-6 text-red-600" />
+                </div>
+                <h3 className="text-xl font-bold text-center text-gray-900 mb-2">Clear All Referrals?</h3>
+                <p className="text-center text-gray-500 text-sm mb-6">
+                  Are you sure you want to delete all referrals? This action cannot be undone and will permanently remove all referral data from both rounds and manual additions.
+                </p>
+                <div className="flex gap-3">
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => setIsClearModalOpen(false)}
+                    disabled={isClearing}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    className="flex-1 bg-red-600 hover:bg-red-700 text-white"
+                    onClick={handleClearAllReferrals}
+                    isLoading={isClearing}
+                  >
+                    Yes, Clear All
+                  </Button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -268,20 +394,20 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
       error("Please select at least one member who gave a referral");
       return;
     }
-    
+
     setIsSubmitting(true);
     try {
       // Create all manual referrals in parallel
-      const promises = selectedGiverIds.map(giverId => 
+      const promises = selectedGiverIds.map(giverId =>
         addDoc(collection(db, 'manual_referrals'), {
           receiverId: member.id,
           giverId: giverId,
           addedAt: serverTimestamp()
         })
       );
-      
+
       await Promise.all(promises);
-      
+
       success(`Successfully added ${selectedGiverIds.length} manual referrals!`);
       setSelectedGiverIds([]);
       setGiverSearchQuery('');
@@ -303,13 +429,41 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
   };
 
   const availableGivers = allMembers
-    .filter(m => m.id !== member.id)
-    .filter(m => (m.memberName || '').toLowerCase().includes(giverSearchQuery.toLowerCase()) || 
-                 (m.memberCode || '').toLowerCase().includes(giverSearchQuery.toLowerCase()));
+    .filter(m => m.id !== member.id && !!m.memberCode)
+    .filter(m => {
+      if (!giverSearchQuery.trim()) return true;
+      const searchTerms = giverSearchQuery.split(',').map(t => t.trim().toLowerCase()).filter(t => t);
+      if (searchTerms.length === 0) return true;
+      
+      return searchTerms.some(term => {
+         const name = (m.memberName || '').toLowerCase();
+         const code = (m.memberCode || '').toLowerCase();
+         
+         const isNumber = /^\d+$/.test(term);
+         
+         if (isNumber) {
+           return code.endsWith(term) || code === term;
+         } else {
+           return name.includes(term) || code.includes(term);
+         }
+      });
+    })
+    .sort((a, b) => {
+      const aP = parseCode(a.memberCode);
+      const bP = parseCode(b.memberCode);
+      if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
+      return aP.num - bP.num;
+    });
 
   const getMemberName = (id) => {
     const m = allMembers.find(x => x.id === id);
     return m ? m.memberName : 'Unknown Member';
+  };
+
+  const handleSelectAll = () => {
+    const newIds = new Set(selectedGiverIds);
+    availableGivers.forEach(g => newIds.add(g.id));
+    setSelectedGiverIds(Array.from(newIds));
   };
 
   return (
@@ -331,13 +485,13 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <div className="overflow-y-auto p-6 flex-1 bg-gray-50/30 flex flex-col md:flex-row gap-6">
-              
+
               {/* Left Column: List of received referrals */}
               <div className="flex-1">
                 <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider mb-4 flex items-center">
-                  <Handshake className="w-4 h-4 mr-2 text-green-600" /> 
+                  <Handshake className="w-4 h-4 mr-2 text-green-600" />
                   Received From
                 </h3>
                 {referralsReceived.length === 0 ? (
@@ -370,7 +524,7 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
                     <UserPlus className="w-4 h-4 mr-2 text-blue-600" />
                     Quick Add Referrals
                   </h3>
-                  
+
                   <div className="relative mb-3 shrink-0">
                     <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
                       <Search className="h-4 w-4 text-gray-400" />
@@ -378,10 +532,20 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
                     <input
                       type="text"
                       className="block w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-bni-red focus:border-bni-red"
-                      placeholder="Search members..."
+                      placeholder="Search (e.g. 1, 5, 12)..."
                       value={giverSearchQuery}
                       onChange={(e) => setGiverSearchQuery(e.target.value)}
                     />
+                  </div>
+
+                  <div className="flex justify-between items-center mb-3 px-1 shrink-0">
+                    <span className="text-xs text-gray-500 font-medium">{selectedGiverIds.length} selected</span>
+                    <div className="space-x-3">
+                       {selectedGiverIds.length > 0 && (
+                         <button onClick={() => setSelectedGiverIds([])} className="text-xs text-red-600 hover:text-red-700 font-semibold transition-colors">Clear</button>
+                       )}
+                       <button onClick={handleSelectAll} className="text-xs text-blue-600 hover:text-blue-700 font-semibold transition-colors">Select All Visible</button>
+                    </div>
                   </div>
 
                   <div className="flex-1 overflow-y-auto mb-4 space-y-1 pr-1 border border-gray-100 rounded-lg p-1 bg-gray-50/50">
@@ -391,11 +555,10 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
                         <button
                           key={m.id}
                           onClick={() => toggleGiver(m.id)}
-                          className={`w-full text-left px-3 py-2 text-sm rounded-lg border transition-all flex items-center ${
-                            isSelected 
-                              ? 'bg-green-50 border-green-500 text-green-700 shadow-sm font-medium' 
+                          className={`w-full text-left px-3 py-2 text-sm rounded-lg border transition-all flex items-center ${isSelected
+                              ? 'bg-green-50 border-green-500 text-green-700 shadow-sm font-medium'
                               : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                          }`}
+                            }`}
                         >
                           <div className={`w-4 h-4 rounded-full border flex items-center justify-center mr-3 shrink-0 ${isSelected ? 'border-green-500 bg-green-500' : 'border-gray-300 bg-white'}`}>
                             {isSelected && <div className="w-1.5 h-1.5 bg-white rounded-full"></div>}
@@ -415,8 +578,8 @@ function MemberReferralsModal({ isOpen, onClose, member, referralsReceived, allM
                   </div>
 
                   <div className="shrink-0 pt-2 border-t border-gray-100">
-                    <Button 
-                      className="w-full text-sm" 
+                    <Button
+                      className="w-full text-sm"
                       onClick={handleAddReferrals}
                       isLoading={isSubmitting}
                       disabled={selectedGiverIds.length === 0}
