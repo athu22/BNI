@@ -5,20 +5,20 @@ import { LogOut, Search, Printer, AlertCircle, Check, X, Handshake } from 'lucid
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, query, orderBy, doc, updateDoc, FieldPath } from 'firebase/firestore';
+import { collection, getDocs, query, orderBy, where, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 
-function ReferralModal({ isOpen, onClose, round, tableId, membersAtTable, onSuccess }) {
+function ReferralModal({ isOpen, onClose, round, tableId, existingReferrals, membersAtTable, onSuccess }) {
   const [referralData, setReferralData] = useState({});
   const [loading, setLoading] = useState(false);
   const { success, error } = useToast();
 
   useEffect(() => {
     if (round && isOpen) {
-      setReferralData(round.referrals?.[tableId] || {});
+      setReferralData(existingReferrals || round.referrals?.[tableId] || {});
     }
-  }, [round, isOpen, tableId]);
+  }, [round, isOpen, tableId, existingReferrals]);
 
   if (!isOpen || !round) return null;
 
@@ -36,10 +36,15 @@ function ReferralModal({ isOpen, onClose, round, tableId, membersAtTable, onSucc
   const handleSave = async () => {
     setLoading(true);
     try {
-      const roundRef = doc(db, 'rounds', round.id);
-
-      // Update only this table's referrals so concurrent saves by other captains don't overwrite each other
-      await updateDoc(roundRef, new FieldPath('referrals', tableId), referralData);
+      // Save to an isolated per-(round, table) document so 100 captains never contend or overwrite each other
+      const tableRefDoc = doc(db, 'table_referrals', `${round.id}_${tableId}`);
+      await setDoc(tableRefDoc, {
+        roundId: round.id,
+        roundNumber: round.roundNumber,
+        tableId,
+        referrals: referralData,
+        updatedAt: new Date().toISOString()
+      });
 
       success("Referrals saved successfully!");
       onSuccess(round.id, tableId, referralData);
@@ -132,24 +137,36 @@ export default function CaptainDashboard() {
   const [members, setMembers] = useState([]);
   const [rounds, setRounds] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedTableId, setSelectedTableId] = useState('');
+  const [selectedTableId, setSelectedTableId] = useState(() => localStorage.getItem('bni_captain_table_id') || '');
+  const [tableReferrals, setTableReferrals] = useState({});
 
   const [activeRoundId, setActiveRoundId] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMembers, setModalMembers] = useState([]);
 
+  const handleSelectTable = (id) => {
+    setSelectedTableId(id);
+    if (id) {
+      localStorage.setItem('bni_captain_table_id', id);
+    } else {
+      localStorage.removeItem('bni_captain_table_id');
+    }
+  };
+
   const loadData = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
     try {
-      const tablesSnap = await getDocs(collection(db, 'tables'));
+      const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
+      const [tablesSnap, membersSnap, roundsSnap] = await Promise.all([
+        getDocs(collection(db, 'tables')),
+        getDocs(collection(db, 'members')),
+        getDocs(roundsQuery)
+      ]);
+
       const tablesData = tablesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
       tablesData.sort((a, b) => a.tableName.localeCompare(b.tableName, undefined, { numeric: true }));
 
-      const membersSnap = await getDocs(collection(db, 'members'));
       const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-      const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
-      const roundsSnap = await getDocs(roundsQuery);
       const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
       setTables(tablesData);
@@ -162,9 +179,34 @@ export default function CaptainDashboard() {
     }
   }, []);
 
+  const loadTableReferrals = useCallback(async (tableId) => {
+    if (!tableId) {
+      setTableReferrals({});
+      return;
+    }
+    try {
+      const q = query(collection(db, 'table_referrals'), where('tableId', '==', tableId));
+      const snap = await getDocs(q);
+      const map = {};
+      snap.docs.forEach(d => {
+        const data = d.data();
+        if (data.roundId) {
+          map[data.roundId] = data.referrals || {};
+        }
+      });
+      setTableReferrals(map);
+    } catch (err) {
+      console.error("Failed to load table referrals:", err);
+    }
+  }, []);
+
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    loadTableReferrals(selectedTableId);
+  }, [selectedTableId, loadTableReferrals]);
 
   const getMember = (id) => members.find(m => m.id === id);
 
@@ -181,19 +223,12 @@ export default function CaptainDashboard() {
 
   const handleModalSuccess = (roundId, tableId, savedReferralData) => {
     if (roundId && tableId) {
-      setRounds(prev => prev.map(r => {
-        if (r.id !== roundId) return r;
-        return {
-          ...r,
-          referrals: {
-            ...(r.referrals || {}),
-            [tableId]: savedReferralData
-          }
-        };
+      setTableReferrals(prev => ({
+        ...prev,
+        [roundId]: savedReferralData
       }));
     }
     setIsModalOpen(false);
-    loadData(false); // reload quietly
   };
 
   return (
@@ -243,7 +278,7 @@ export default function CaptainDashboard() {
                   <select
                     className="w-full rounded-lg border-gray-300 shadow-sm focus:border-bni-red focus:ring-bni-red sm:text-sm p-3 border cursor-pointer"
                     value={selectedTableId}
-                    onChange={(e) => setSelectedTableId(e.target.value)}
+                    onChange={(e) => handleSelectTable(e.target.value)}
                   >
                     <option value="">-- Choose your table --</option>
                     {tables.map(t => {
@@ -293,7 +328,7 @@ export default function CaptainDashboard() {
                       const allTableMembers = captain ? [captain, ...participants] : participants;
                       
                       // Count total referrals marked for this round on this table
-                      const referralsData = round.referrals?.[selectedTable.id] || {};
+                      const referralsData = tableReferrals[round.id] || round.referrals?.[selectedTable.id] || {};
                       let totalReferrals = 0;
                       Object.values(referralsData).forEach(arr => {
                         totalReferrals += arr.length;
@@ -373,6 +408,7 @@ export default function CaptainDashboard() {
         onClose={() => setIsModalOpen(false)}
         round={activeRound}
         tableId={selectedTableId}
+        existingReferrals={activeRound ? tableReferrals[activeRound.id] : undefined}
         membersAtTable={modalMembers}
         onSuccess={handleModalSuccess}
       />

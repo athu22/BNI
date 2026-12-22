@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { Card, CardHeader, CardContent } from '../../components/ui/Card';
 import {
-  Plus, Trash2, Users as UsersIcon, ShieldCheck, Download, RefreshCw, Layers, Printer, Settings2
+  Trash2, ShieldCheck, RefreshCw, Layers, Printer, Settings2
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, doc, getDoc, deleteDoc, setDoc, query, orderBy, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, deleteDoc, setDoc, query, orderBy } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { generateRoundAssignments } from '../../utils/shuffler';
@@ -26,7 +25,7 @@ export default function Rounds() {
 
   const { success, error } = useToast();
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [roundsSnap, tablesSnap, membersSnap, chaptersSnap, settingsSnap] = await Promise.all([
@@ -66,11 +65,11 @@ export default function Rounds() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
   const activeMembersList = members.filter(m => m.status !== 'Inactive');
   const eligibleMembers = activeMembersList.filter(m => m.attendance === 'Present');
@@ -143,6 +142,7 @@ export default function Rounds() {
       success("Round deleted.");
       fetchData();
     } catch (err) {
+      console.error(err);
       error("Failed to delete round.");
     }
   };

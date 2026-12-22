@@ -1,13 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
-import { Search, Handshake, Users, Plus, X, Calendar, UserPlus, Download, Trash2, AlertTriangle } from 'lucide-react';
+import { Search, Handshake, Plus, X, UserPlus, Download, Trash2, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { collection, getDocs, addDoc, query, orderBy, serverTimestamp, writeBatch, deleteField } from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
+import { mergeTableReferralsIntoRounds } from '../../utils/referralsHelper';
+
+const parseCode = (code) => {
+  const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
+  return {
+    prefix: match?.[1] || '',
+    num: match?.[2] ? parseInt(match[2], 10) : 0
+  };
+};
 
 export default function Referrals() {
   const [members, setMembers] = useState([]);
@@ -24,17 +33,21 @@ export default function Referrals() {
 
   const { success, error } = useToast();
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const membersSnap = await getDocs(collection(db, 'members'));
-      const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-
       const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
-      const roundsSnap = await getDocs(roundsQuery);
-      const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const [membersSnap, roundsSnap, manualSnap, tableRefsSnap] = await Promise.all([
+        getDocs(collection(db, 'members')),
+        getDocs(roundsQuery),
+        getDocs(collection(db, 'manual_referrals')),
+        getDocs(collection(db, 'table_referrals'))
+      ]);
 
-      const manualSnap = await getDocs(collection(db, 'manual_referrals'));
+      const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const rawRoundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const tableRefsData = tableRefsSnap.docs.map(d => d.data());
+      const roundsData = mergeTableReferralsIntoRounds(rawRoundsData, tableRefsData);
       const manualData = manualSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
       setMembers(membersData);
@@ -47,11 +60,11 @@ export default function Referrals() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
   // Compute aggregated referrals
   // Returns: { [receiverId]: [giverId1, giverId2, ...] }
@@ -86,14 +99,6 @@ export default function Referrals() {
 
   const aggregated = getAggregatedReferrals();
 
-  const parseCode = (code) => {
-    const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
-    return {
-      prefix: match?.[1] || '',
-      num: match?.[2] ? parseInt(match[2], 10) : 0
-    };
-  };
-
   const uniqueChapters = Array.from(new Set(members.map(m => m.chapter).filter(Boolean))).sort();
 
   const allowedMembers = members.filter(m => {
@@ -117,27 +122,30 @@ export default function Referrals() {
     return aP.num - bP.num;
   });
 
-  const getMemberName = (id) => {
-    const m = members.find(x => x.id === id);
-    return m ? m.memberName : 'Unknown Member';
-  };
-
   const handleClearAllReferrals = async () => {
     setIsClearing(true);
     try {
-      const batch = writeBatch(db);
+      const [manualSnap, tableRefsSnap, roundsSnap] = await Promise.all([
+        getDocs(collection(db, 'manual_referrals')),
+        getDocs(collection(db, 'table_referrals')),
+        getDocs(collection(db, 'rounds'))
+      ]);
 
-      const manualSnap = await getDocs(collection(db, 'manual_referrals'));
-      manualSnap.forEach((docSnap) => {
-        batch.delete(docSnap.ref);
-      });
+      const ops = [];
+      manualSnap.forEach((docSnap) => ops.push({ type: 'delete', ref: docSnap.ref }));
+      tableRefsSnap.forEach((docSnap) => ops.push({ type: 'delete', ref: docSnap.ref }));
+      roundsSnap.forEach((docSnap) => ops.push({ type: 'clearRound', ref: docSnap.ref }));
 
-      const roundsSnap = await getDocs(collection(db, 'rounds'));
-      roundsSnap.forEach((docSnap) => {
-        batch.update(docSnap.ref, { referrals: deleteField() });
-      });
-
-      await batch.commit();
+      const chunkSize = 400;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const chunk = ops.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(op => {
+          if (op.type === 'delete') batch.delete(op.ref);
+          else batch.update(op.ref, { referrals: deleteField() });
+        });
+        await batch.commit();
+      }
 
       success("All referrals have been cleared successfully.");
       setIsClearModalOpen(false);

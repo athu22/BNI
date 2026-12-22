@@ -1,12 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
-import { Badge } from '../../components/ui/Badge';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { 
   Building2, Plus, Edit, Trash2, Users, Upload, RefreshCw, X, Check, AlertCircle, Hash,
-  Settings2, LayoutGrid, CheckCircle2
+  Settings2, LayoutGrid
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -40,7 +39,7 @@ export default function Chapters() {
 
   const { success, error } = useToast();
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [chaptersSnap, membersSnap, settingsSnap] = await Promise.all([
@@ -75,11 +74,11 @@ export default function Chapters() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
   // Save Table Capacity
   const handleSaveTableCapacity = async (capacityVal) => {

@@ -5,9 +5,9 @@ import { db } from '../lib/firebase';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { 
-  X, UploadCloud, AlertCircle, CheckCircle2, FileSpreadsheet, Building2, Plus, Hash 
+  X, UploadCloud, AlertCircle, CheckCircle2, FileSpreadsheet, Building2 
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 
 export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselectedChapter = null }) {
   const [file, setFile] = useState(null);
@@ -54,8 +54,6 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
     loadChapters();
   }, [isOpen, preselectedChapter]);
 
-  if (!isOpen) return null;
-
   const handleDragOver = useCallback((e) => {
     e.preventDefault();
     setIsDragging(true);
@@ -75,6 +73,8 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
       setProgress(0);
     }
   }, []);
+
+  if (!isOpen) return null;
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files[0]) {
@@ -168,8 +168,8 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
       
       setProgress(50);
       
-      const batch = writeBatch(db);
       const membersRef = collection(db, 'members');
+      const membersToCreate = [];
 
       const existingDocs = await getDocs(membersRef);
       const existingMembers = existingDocs.docs.map(d => d.data());
@@ -348,8 +348,7 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
           phoneNumber: phoneStr
         });
 
-        const newMemberRef = doc(membersRef);
-        batch.set(newMemberRef, {
+        membersToCreate.push({
           memberCode: memberCodeStr,
           memberName: memberName,
           chapter: rowChapterStr,
@@ -362,10 +361,19 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
         successCount++;
       }
       
-      setProgress(90);
+      setProgress(85);
 
-      if (successCount > 0) {
-        await batch.commit();
+      if (membersToCreate.length > 0) {
+        const chunkSize = 400;
+        for (let i = 0; i < membersToCreate.length; i += chunkSize) {
+          const chunk = membersToCreate.slice(i, i + chunkSize);
+          const batch = writeBatch(db);
+          chunk.forEach(memberPayload => {
+            const newMemberRef = doc(membersRef);
+            batch.set(newMemberRef, memberPayload);
+          });
+          await batch.commit();
+        }
       }
       
       setProgress(100);

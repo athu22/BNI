@@ -164,7 +164,7 @@ export default function UserManagement() {
                           </span>
                         </td>
                         <td className="px-6 py-4 text-gray-600">
-                          {linkedMember ? linkedMember.name : <span className="text-gray-400 italic">None</span>}
+                          {linkedMember ? (linkedMember.memberName || linkedMember.memberCode) : <span className="text-gray-400 italic">None</span>}
                         </td>
                         <td className="px-6 py-4">
                           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${

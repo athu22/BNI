@@ -14,18 +14,31 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Check local storage for session
-    const storedUser = localStorage.getItem('bni_user');
-    if (storedUser) {
-      setCurrentUser(JSON.parse(storedUser));
+    // Check local storage for session safely
+    try {
+      const storedUser = localStorage.getItem('bni_user');
+      if (storedUser) {
+        const parsed = JSON.parse(storedUser);
+        if (parsed && parsed.userId && parsed.role) {
+          setCurrentUser(parsed);
+        } else {
+          localStorage.removeItem('bni_user');
+        }
+      }
+    } catch {
+      localStorage.removeItem('bni_user');
     }
     setLoading(false);
   }, []);
 
   async function login(username, password) {
     try {
+      const normalizedUsername = (username || '').trim().toLowerCase();
+      if (!normalizedUsername || !password) {
+        throw new Error('Username and password are required');
+      }
       const usersRef = collection(db, 'users');
-      const q = query(usersRef, where('username', '==', username));
+      const q = query(usersRef, where('username', '==', normalizedUsername));
       const querySnapshot = await getDocs(q);
 
       if (querySnapshot.empty) {

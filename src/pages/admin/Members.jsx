@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardHeader } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -44,7 +44,7 @@ export default function Members() {
 
   const { toast, success, error } = useToast();
 
-  const fetchMembers = async () => {
+  const fetchMembers = useCallback(async () => {
     setLoading(true);
     try {
       const querySnapshot = await getDocs(collection(db, 'members'));
@@ -91,11 +91,11 @@ export default function Members() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
     fetchMembers();
-  }, []);
+  }, [fetchMembers]);
 
   // Compute unique chapters for filter dropdown
   const uniqueChapters = useMemo(() => {
@@ -203,6 +203,7 @@ export default function Members() {
       setMembers(members.map(m => m.id === id ? { ...m, status: newStatus } : m));
       success(`Member marked as ${newStatus}`);
     } catch (err) {
+      console.error(err);
       error("Failed to update status.");
     }
   };
@@ -214,6 +215,7 @@ export default function Members() {
       setMembers(members.map(m => m.id === id ? { ...m, isCaptain: newStatus } : m));
       success(newStatus ? 'Member designated as Captain' : 'Captain role removed');
     } catch (err) {
+      console.error(err);
       error("Failed to update Captain status.");
     }
   };
@@ -225,6 +227,7 @@ export default function Members() {
       setMembers(members.filter(m => m.id !== id));
       success("Member deleted.");
     } catch (err) {
+      console.error(err);
       error("Failed to delete member.");
     }
   };
@@ -597,7 +600,7 @@ export default function Members() {
   );
 }
 
-function DeleteRangeModal({ isOpen, onClose, members, onSuccess }) {
+function DeleteRangeModal({ onClose, members, onSuccess }) {
   const [startCode, setStartCode] = useState('');
   const [endCode, setEndCode] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);

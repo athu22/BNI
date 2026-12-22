@@ -1,14 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { 
   Plus, Trash2, Edit, Users as UsersIcon, ShieldCheck, Handshake, Eye, X, Sparkles, LayoutGrid
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, doc, getDoc, deleteDoc, query, where, orderBy, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, deleteDoc, query, orderBy, writeBatch } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import TableFormModal from './TableFormModal';
+import { mergeTableReferralsIntoRounds } from '../../utils/referralsHelper';
 
 function TableDetailsModal({ isOpen, onClose, table, rounds, members }) {
   if (!isOpen || !table) return null;
@@ -128,33 +129,28 @@ export default function Tables() {
 
   const { success, error } = useToast();
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      // Fetch Tables
-      const tablesSnap = await getDocs(collection(db, 'tables'));
+      const [tablesSnap, membersSnap, roundsSnap, tableRefsSnap, settingsSnap] = await Promise.all([
+        getDocs(collection(db, 'tables')),
+        getDocs(collection(db, 'members')),
+        getDocs(query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'))),
+        getDocs(collection(db, 'table_referrals')),
+        getDoc(doc(db, 'settings', 'meeting'))
+      ]);
+
       const tablesData = tablesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      
       tablesData.sort((a, b) => {
         return a.tableName.localeCompare(b.tableName, undefined, { numeric: true, sensitivity: 'base' });
       });
 
-      // Fetch Captains (Members where isCaptain == true)
-      const capQuery = query(collection(db, 'members'), where('isCaptain', '==', true));
-      const capSnap = await getDocs(capQuery);
-      const capData = capSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-      // Fetch All Members (needed for resolving names in details)
-      const membersSnap = await getDocs(collection(db, 'members'));
       const membersData = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      
-      // Fetch Rounds for stats
-      const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
-      const roundsSnap = await getDocs(roundsQuery);
-      const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const capData = membersData.filter(m => m.isCaptain === true);
+      const rawRoundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const tableRefsData = tableRefsSnap.docs.map(d => d.data());
+      const roundsData = mergeTableReferralsIntoRounds(rawRoundsData, tableRefsData);
 
-      // Fetch Meeting Settings (tableCapacity)
-      const settingsSnap = await getDoc(doc(db, 'settings', 'meeting'));
       if (settingsSnap.exists() && settingsSnap.data()?.tableCapacity) {
         setTableCapacity(parseInt(settingsSnap.data().tableCapacity, 10) || 6);
       }
@@ -169,11 +165,11 @@ export default function Tables() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
   const handleDelete = async (id) => {
     if (!window.confirm("Are you sure you want to delete this table?")) return;
@@ -182,6 +178,7 @@ export default function Tables() {
       setTables(tables.filter(t => t.id !== id));
       success("Table deleted.");
     } catch (err) {
+      console.error(err);
       error("Failed to delete table.");
     }
   };
@@ -288,6 +285,33 @@ export default function Tables() {
     }
   };
 
+  const handleDeleteAllTables = async () => {
+    if (tables.length === 0) return;
+    if (!window.confirm(`Are you sure you want to delete ALL ${tables.length} table(s)?`)) {
+      return;
+    }
+
+    setAutoCreating(true);
+    try {
+      const chunkSize = 400;
+      for (let i = 0; i < tables.length; i += chunkSize) {
+        const chunk = tables.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(t => {
+          batch.delete(doc(db, 'tables', t.id));
+        });
+        await batch.commit();
+      }
+      success(`Deleted all ${tables.length} table(s).`);
+      setTables([]);
+    } catch (err) {
+      console.error(err);
+      error("Failed to delete all tables.");
+    } finally {
+      setAutoCreating(false);
+    }
+  };
+
   // Calculate Global Totals
   let globalTotals = { total: 0 };
   rounds.forEach(round => {
@@ -312,6 +336,17 @@ export default function Tables() {
           <p className="text-sm text-gray-500">Create tables, assign Captains, and monitor referral performance.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!loading && tables.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={handleDeleteAllTables}
+              isLoading={autoCreating}
+              className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+            >
+              <Trash2 className="w-4 h-4 mr-2" />
+              Delete All ({tables.length})
+            </Button>
+          )}
           {!loading && neededTablesCount > 0 && tables.length < neededTablesCount && (
             <Button
               variant="outline"
@@ -456,7 +491,7 @@ export default function Tables() {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {tables.map((table, i) => {
+          {tables.map((table) => {
             const cap = getCaptainDetails(table.captainMemberId);
             
             // Calculate table stats
@@ -473,11 +508,8 @@ export default function Tables() {
             });
             
             return (
-              <motion.div
+              <div
                 key={table.id}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.05 }}
                 className="bg-white/90 backdrop-blur-sm rounded-2xl p-6 shadow-sm border border-gray-100 hover:shadow-md transition-shadow flex flex-col relative overflow-hidden group"
               >
                 {/* Subtle red accent line at the top */}
@@ -555,7 +587,7 @@ export default function Tables() {
                     </button>
                   </div>
                 </div>
-              </motion.div>
+              </div>
             );
           })}
         </div>

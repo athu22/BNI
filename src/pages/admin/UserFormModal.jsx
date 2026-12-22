@@ -4,7 +4,7 @@ import { Input } from '../../components/ui/Input';
 import { X } from 'lucide-react';
 import { motion } from 'framer-motion';
 
-export default function UserFormModal({ isOpen, onClose, onSubmit, members }) {
+export default function UserFormModal({ isOpen, onClose, onSubmit }) {
   const [formData, setFormData] = useState({
     username: '',
     password: '',

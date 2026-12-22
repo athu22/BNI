@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Card, CardContent, CardHeader } from '../../components/ui/Card';
@@ -8,8 +8,7 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import {
   LogOut, Search, CheckCircle2, XCircle, Users, UserCheck, UserX, Building2, RefreshCw, RotateCcw
 } from 'lucide-react';
-import { motion } from 'framer-motion';
-import { collection, getDocs, doc, updateDoc, writeBatch, deleteField } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, writeBatch, deleteField, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 
 export default function AttendanceDashboard() {
@@ -24,33 +23,34 @@ export default function AttendanceDashboard() {
   const [updatingId, setUpdatingId] = useState(null);
   const [bulkUpdating, setBulkUpdating] = useState(false);
 
-  const fetchMembers = async () => {
+  const sortMembersList = (data) => {
+    const parseCode = (code) => {
+      const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
+      return {
+        prefix: match?.[1] || '',
+        num: match?.[2] ? parseInt(match[2], 10) : 0
+      };
+    };
+
+    return data.sort((a, b) => {
+      const aCode = a.memberCode || '';
+      const bCode = b.memberCode || '';
+      if (!aCode && !bCode) return 0;
+      if (!aCode) return 1;
+      if (!bCode) return -1;
+      const aP = parseCode(aCode);
+      const bP = parseCode(bCode);
+      if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
+      if (aP.num !== bP.num) return aP.num - bP.num;
+      return aCode.localeCompare(bCode);
+    });
+  };
+
+  const fetchMembers = useCallback(async () => {
     setLoading(true);
     try {
       const snap = await getDocs(collection(db, 'members'));
-      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-      const parseCode = (code) => {
-        const match = (code || '').trim().toUpperCase().match(/^([A-Z]+)?(\d+)?(.*)$/);
-        return {
-          prefix: match?.[1] || '',
-          num: match?.[2] ? parseInt(match[2], 10) : 0
-        };
-      };
-
-      data.sort((a, b) => {
-        const aCode = a.memberCode || '';
-        const bCode = b.memberCode || '';
-        if (!aCode && !bCode) return 0;
-        if (!aCode) return 1;
-        if (!bCode) return -1;
-        const aP = parseCode(aCode);
-        const bP = parseCode(bCode);
-        if (aP.prefix !== bP.prefix) return aP.prefix.localeCompare(bP.prefix);
-        if (aP.num !== bP.num) return aP.num - bP.num;
-        return aCode.localeCompare(bCode);
-      });
-
+      const data = sortMembersList(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       setMembers(data);
     } catch (err) {
       console.error('Failed to fetch members:', err);
@@ -58,11 +58,25 @@ export default function AttendanceDashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [error]);
 
   useEffect(() => {
-    fetchMembers();
-  }, []);
+    setLoading(true);
+    const unsubscribe = onSnapshot(
+      collection(db, 'members'),
+      (snap) => {
+        const data = sortMembersList(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        setMembers(data);
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Realtime attendance listener error:', err);
+        // Fallback to one-time fetch if listener fails
+        fetchMembers();
+      }
+    );
+    return () => unsubscribe();
+  }, [fetchMembers]);
 
   const activeMembers = useMemo(
     () => members.filter(m => m.status !== 'Inactive'),
@@ -204,8 +218,10 @@ export default function AttendanceDashboard() {
       setMembers(prev =>
         prev.map(m => {
           if (!targetIds.has(m.id)) return m;
-          const { attendance, attendanceUpdatedAt, ...rest } = m;
-          return rest;
+          const copy = { ...m };
+          delete copy.attendance;
+          delete copy.attendanceUpdatedAt;
+          return copy;
         })
       );
       success(`Cleared attendance marks for ${markedVisible.length} member(s).`);
@@ -383,10 +399,8 @@ export default function AttendanceDashboard() {
                   const isBusy = updatingId === member.id;
 
                   return (
-                    <motion.div
+                    <div
                       key={member.id}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
                       className={`px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
                         isPresent
                           ? 'bg-green-50/30'
@@ -447,7 +461,7 @@ export default function AttendanceDashboard() {
                           Absent
                         </button>
                       </div>
-                    </motion.div>
+                    </div>
                   );
                 })}
               </div>
