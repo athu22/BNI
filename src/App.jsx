@@ -14,6 +14,7 @@ import Rounds from './pages/admin/Rounds';
 import UserManagement from './pages/admin/UserManagement';
 import Referrals from './pages/admin/Referrals';
 import CaptainDashboard from './pages/captain/CaptainDashboard';
+import AttendanceDashboard from './pages/attendance/AttendanceDashboard';
 
 function App() {
   return (
@@ -48,6 +49,16 @@ function App() {
               element={
                 <ProtectedRoute allowedRoles={['Captain']}>
                   <CaptainDashboard />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Attendance Routes */}
+            <Route
+              path="/attendance/*"
+              element={
+                <ProtectedRoute allowedRoles={['Attendance']}>
+                  <AttendanceDashboard />
                 </ProtectedRoute>
               }
             />

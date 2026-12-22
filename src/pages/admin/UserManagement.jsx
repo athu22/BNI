@@ -103,7 +103,7 @@ export default function UserManagement() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-gray-900">User Management</h1>
-          <p className="text-sm text-gray-500">Manage system access for Admin and Captains.</p>
+          <p className="text-sm text-gray-500">Manage system access for Admin, Captains, and Attendance Desk.</p>
         </div>
         <Button onClick={() => setIsModalOpen(true)}>
           <Plus className="w-4 h-4 mr-2" />
@@ -153,7 +153,11 @@ export default function UserManagement() {
                         <td className="px-6 py-4 font-medium text-gray-900">{user.username}</td>
                         <td className="px-6 py-4">
                           <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                            user.role === 'Admin' ? 'bg-red-100 text-red-800' : 'bg-blue-100 text-blue-800'
+                            user.role === 'Admin'
+                              ? 'bg-red-100 text-red-800'
+                              : user.role === 'Attendance'
+                                ? 'bg-green-100 text-green-800'
+                                : 'bg-blue-100 text-blue-800'
                           }`}>
                             {user.role === 'Admin' ? <ShieldCheck className="w-3 h-3 mr-1" /> : <Shield className="w-3 h-3 mr-1" />}
                             {user.role}

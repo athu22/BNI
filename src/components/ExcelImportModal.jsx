@@ -23,6 +23,7 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
   const [newChapterName, setNewChapterName] = useState('');
   const [newChapterPrefix, setNewChapterPrefix] = useState('');
   const [newChapterMembersPerTable, setNewChapterMembersPerTable] = useState(2);
+  const [startFromOne, setStartFromOne] = useState(true);
 
   const fileInputRef = useRef(null);
 
@@ -176,18 +177,20 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
       // Calculate max number for every prefix in existing database
       // e.g. { 'S': 60, 'A': 25, 'N': 10 }
       const prefixMaxNums = {};
-      existingMembers.forEach(m => {
-        if (m.memberCode) {
-          const match = m.memberCode.trim().match(/^([a-zA-Z]+)(\d+)$/);
-          if (match) {
-            const p = match[1].toUpperCase();
-            const num = parseInt(match[2], 10);
-            if (!isNaN(num) && num > (prefixMaxNums[p] || 0)) {
-              prefixMaxNums[p] = num;
+      if (!startFromOne) {
+        existingMembers.forEach(m => {
+          if (m.memberCode) {
+            const match = m.memberCode.trim().match(/^([a-zA-Z]+)(\d+)$/);
+            if (match) {
+              const p = match[1].toUpperCase();
+              const num = parseInt(match[2], 10);
+              if (!isNaN(num) && num > (prefixMaxNums[p] || 0)) {
+                prefixMaxNums[p] = num;
+              }
             }
           }
-        }
-      });
+        });
+      }
       
       setProgress(70);
 
@@ -197,7 +200,7 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
       for (let i = 0; i < Math.min(rawData.length, 20); i++) {
         const rowArr = rawData[i] || [];
         const rowStrs = rowArr.map(c => String(c || '').toLowerCase().trim());
-        if (rowStrs.some(s => s.includes('name') || s.includes('mobile') || s.includes('contact') || s === 'member')) {
+        if (rowStrs.some(s => s.includes('name') || s.includes('mob') || s.includes('phone') || s.includes('contact') || s === 'member' || s === 'fname' || s === 'lname')) {
            headerRowIndex = i;
            headers = rowStrs;
            break;
@@ -217,20 +220,40 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
         totalRowsParsed++;
 
         let memberName = '';
+        let firstName = '';
+        let lastName = '';
         let phoneStr = '';
         let rowChapterStr = targetChapterName || '';
         let memberCodeStr = '';
         let srNoStr = '';
         let providedCode = false;
 
+        const isPhoneLike = (v) => /^[\d\s+\-()]{7,}$/.test(v);
+
         if (useIndexFallback) {
            if (rowArr.length > 1 && !isNaN(parseInt(rowArr[0])) && String(rowArr[0]).length < 5) {
              srNoStr = String(rowArr[0]).trim();
-             memberName = String(rowArr[1] || '').trim();
-             phoneStr = String(rowArr[2] || '').trim();
+             const c1 = String(rowArr[1] || '').trim();
+             const c2 = String(rowArr[2] || '').trim();
+             const c3 = String(rowArr[3] || '').trim();
+             if (c2 && !isPhoneLike(c2)) {
+               memberName = [c1, c2].filter(Boolean).join(' ');
+               if (c3 && isPhoneLike(c3)) phoneStr = c3;
+             } else {
+               memberName = c1;
+               if (c2 && isPhoneLike(c2)) phoneStr = c2;
+             }
            } else {
-             memberName = String(rowArr[0] || '').trim();
-             phoneStr = String(rowArr[1] || '').trim();
+             const c0 = String(rowArr[0] || '').trim();
+             const c1 = String(rowArr[1] || '').trim();
+             const c2 = String(rowArr[2] || '').trim();
+             if (c1 && !isPhoneLike(c1)) {
+               memberName = [c0, c1].filter(Boolean).join(' ');
+               if (c2 && isPhoneLike(c2)) phoneStr = c2;
+             } else {
+               memberName = c0;
+               if (c1 && isPhoneLike(c1)) phoneStr = c1;
+             }
            }
         } else {
           for (let j = 0; j < headers.length; j++) {
@@ -238,9 +261,15 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
              const val = String(rowArr[j] || '').trim();
              if (!header || !val) continue;
 
-             if (header.includes('name') || header === 'member') {
+             const isNonMemberName = header.includes('firm') || header.includes('company') || header.includes('business') || header.includes('category') || header.includes('categiri');
+
+             if (!isNonMemberName && (header.includes('first') || header === 'fname' || header === 'f name')) {
+                if (!firstName) firstName = val;
+             } else if (!isNonMemberName && (header.includes('last') || header === 'lname' || header === 'l name' || header.includes('surname'))) {
+                if (!lastName) lastName = val;
+             } else if (!isNonMemberName && (header === 'name' || header === 'member' || header === 'member name' || header.includes('full name') || header.includes('name'))) {
                 if (!memberName) memberName = val; 
-             } else if (header.includes('mobile') || header.includes('phone') || header.includes('contact')) {
+             } else if (header.includes('mob') || header.includes('phone') || header.includes('contact') || header.includes('whatsapp') || header.includes('cell')) {
                 if (!phoneStr) phoneStr = val;
              } else if (header.includes('chapter')) {
                 if (!rowChapterStr) rowChapterStr = val;
@@ -254,6 +283,10 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
                   srNoStr = val;
                 }
              }
+          }
+
+          if (firstName || lastName) {
+            memberName = [firstName, lastName].filter(Boolean).join(' ');
           }
         }
 
@@ -489,11 +522,22 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
                 )}
 
                 {/* Live Preview of Code generation */}
-                <div className="flex items-center justify-between text-xs pt-1 px-1 text-gray-600 border-t border-gray-200">
-                  <span>Codes will be generated as:</span>
-                  <span className="font-mono font-bold text-bni-red bg-red-50 border border-red-200 px-2 py-0.5 rounded">
-                    {currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3...
-                  </span>
+                <div className="flex flex-col gap-2 text-xs pt-2 px-1 text-gray-600 border-t border-gray-200">
+                  <div className="flex items-center justify-between">
+                    <span>Codes will be generated as:</span>
+                    <span className="font-mono font-bold text-bni-red bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                      {currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3...
+                    </span>
+                  </div>
+                  <label className="flex items-center space-x-2 cursor-pointer select-none text-gray-700">
+                    <input
+                      type="checkbox"
+                      checked={startFromOne}
+                      onChange={(e) => setStartFromOne(e.target.checked)}
+                      className="rounded border-gray-300 text-bni-red focus:ring-bni-red"
+                    />
+                    <span>Start numbering from <b>{currInfo.prefix}1</b> (from the beginning)</span>
+                  </label>
                 </div>
               </div>
 
@@ -533,9 +577,9 @@ export default function ExcelImportModal({ isOpen, onClose, onSuccess, preselect
                 <AlertCircle className="w-4 h-4 text-blue-500 mt-0.5 mr-2.5 shrink-0" />
                 <div className="text-xs text-blue-800 space-y-1">
                   <p className="font-semibold text-blue-900">Excel / CSV Column Guidelines:</p>
-                  <p className="text-blue-700">Columns: <b>Sr. No.</b>, <b>Name</b>, <b>Mobile Number</b></p>
+                  <p className="text-blue-700">Columns: <b>Name</b> (or <b>First Name</b> &amp; <b>Last Name</b>), <b>Mobile Number</b> (optional)</p>
                   <p className="text-gray-600">
-                    If file has <b>Sr. No. 1, 2, 3</b>, codes will be <b>{currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3</b>.
+                    Codes will be auto-assigned as <b>{currInfo.prefix}1, {currInfo.prefix}2, {currInfo.prefix}3...</b>
                   </p>
                 </div>
               </div>

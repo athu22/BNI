@@ -13,6 +13,7 @@ export default function ProtectedRoute({ children, allowedRoles }) {
     // User is logged in but doesn't have the right role, redirect to their respective dashboard
     if (currentUser.role === 'Admin') return <Navigate to="/admin" replace />;
     if (currentUser.role === 'Captain') return <Navigate to="/captain" replace />;
+    if (currentUser.role === 'Attendance') return <Navigate to="/attendance" replace />;
     return <Navigate to="/login" replace />;
   }
 

@@ -72,9 +72,17 @@ export default function Rounds() {
     fetchData();
   }, []);
 
+  const activeMembersList = members.filter(m => m.status !== 'Inactive');
+  const eligibleMembers = activeMembersList.filter(m => m.attendance === 'Present');
+
   const handleGenerateRound = async () => {
     if (tables.length === 0) {
       error("You must create Tables before generating a round.");
+      return;
+    }
+
+    if (eligibleMembers.length === 0) {
+      error("No Present members found! Please mark members as Present in the Attendance Portal first.");
       return;
     }
 
@@ -94,8 +102,15 @@ export default function Rounds() {
         }
       });
 
-      // Run the Shuffler with configured table capacity & chapter quotas!
-      const result = generateRoundAssignments(tables, members, rounds, {
+      // Only keep captains who are Present (or eligible) so an absent captain doesn't occupy a seat
+      const eligibleIds = new Set(eligibleMembers.map(m => m.id));
+      const tablesForShuffler = tables.map(t => ({
+        ...t,
+        captainMemberId: t.captainMemberId && eligibleIds.has(t.captainMemberId) ? t.captainMemberId : ''
+      }));
+
+      // Run the Shuffler with configured table capacity, chapter quotas, and Present members only!
+      const result = generateRoundAssignments(tablesForShuffler, eligibleMembers, rounds, {
         tableCapacity: parseInt(tableCapacity, 10) || 6,
         chapterQuotas
       });
@@ -135,6 +150,15 @@ export default function Rounds() {
   // Helper to get member details
   const getMember = (id) => members.find(m => m.id === id);
 
+  // Helper to get captain only if present/eligible
+  const getPresentCaptain = (table) => {
+    const cap = getMember(table.captainMemberId);
+    if (!cap) return null;
+    if (cap.status === 'Inactive') return null;
+    if (cap.attendance !== 'Present') return null;
+    return cap;
+  };
+
   // Helper to get all slip data
   const getSlipData = () => {
     const assignments = {};
@@ -166,7 +190,7 @@ export default function Rounds() {
       };
     };
 
-    const sortedMembers = [...members].sort((a, b) => {
+    const sortedMembers = [...eligibleMembers].sort((a, b) => {
       const aCode = a.memberCode || '';
       const bCode = b.memberCode || '';
       if (!aCode && !bCode) return 0;
@@ -216,6 +240,13 @@ export default function Rounds() {
           </span>
           <span className="px-2.5 py-1 bg-red-50 text-bni-red border border-red-200 rounded-lg text-xs font-bold font-mono">
             Table Size: {tableCapacity}
+          </span>
+          <span className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+            eligibleMembers.length > 0
+              ? 'bg-green-50 text-green-700 border-green-200'
+              : 'bg-amber-50 text-amber-800 border-amber-200'
+          }`}>
+            Present: {eligibleMembers.length} / {activeMembersList.length}
           </span>
           {chapters.length > 0 ? (
             chapters.map(c => (
@@ -294,7 +325,7 @@ export default function Rounds() {
 
               <div className="p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 print:hidden">
                 {tables.map(table => {
-                  const captain = getMember(table.captainMemberId);
+                  const captain = getPresentCaptain(table);
                   const participantIds = selectedRound.allocations[table.id] || [];
                   const participants = participantIds.map(getMember).filter(Boolean);
 
@@ -367,7 +398,7 @@ export default function Rounds() {
                     </thead>
                     <tbody>
                       {tables.map(table => {
-                        const captain = getMember(table.captainMemberId);
+                        const captain = getPresentCaptain(table);
                         const participantIds = selectedRound.allocations[table.id] || [];
                         const participants = participantIds.map(getMember).filter(Boolean);
                         const totalRows = (captain ? 1 : 0) + participants.length;
@@ -423,6 +454,9 @@ export default function Rounds() {
                   <div className="grid grid-cols-2 w-full">
                     {(() => {
                       const { sortedMembers, assignments } = getSlipData();
+                      const maxRoundNum = Math.max(4, ...rounds.map(r => r.roundNumber || 0));
+                      const roundNumbers = Array.from({ length: maxRoundNum }, (_, i) => i + 1);
+
                       return sortedMembers.map((member, idx) => {
                         const mAssign = assignments[member.id] || {};
                         
@@ -438,21 +472,22 @@ export default function Rounds() {
                           >
                             <div className="flex justify-between items-center border-b border-gray-200 pb-1 mb-1.5">
                               <span className="font-bold text-lg leading-none tracking-tight text-gray-900">{member.memberCode}</span>
-                              <span className="font-bold text-sm leading-none truncate ml-2 uppercase text-gray-800">{member.memberName}</span>
+                              <span className="font-bold text-sm leading-none truncate ml-2 uppercase text-gray-800">{member.memberName || '-'}</span>
                             </div>
                             <div className="flex justify-between items-center px-1">
-                              <div className="flex flex-col items-center">
-                                <span className="text-[10px] text-gray-500 font-semibold mb-0.5">R1</span>
-                                <span className="text-xs font-bold text-gray-900">{mAssign[1] || '-'}</span>
-                              </div>
-                              <div className="flex flex-col items-center border-l border-r border-gray-200 px-4">
-                                <span className="text-[10px] text-gray-500 font-semibold mb-0.5">R2</span>
-                                <span className="text-xs font-bold text-gray-900">{mAssign[2] || '-'}</span>
-                              </div>
-                              <div className="flex flex-col items-center">
-                                <span className="text-[10px] text-gray-500 font-semibold mb-0.5">R3</span>
-                                <span className="text-xs font-bold text-gray-900">{mAssign[3] || '-'}</span>
-                              </div>
+                              {roundNumbers.map((rNum, rIdx) => (
+                                <div 
+                                  key={rNum} 
+                                  className={`flex flex-col items-center flex-1 ${
+                                    rIdx > 0 ? 'border-l border-gray-200' : ''
+                                  } px-1`}
+                                >
+                                  <span className="text-[10px] text-gray-500 font-semibold mb-0.5">R{rNum}</span>
+                                  <span className="text-xs font-bold text-gray-900 whitespace-nowrap">
+                                    {mAssign[rNum] || '-'}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
                           </div>
                         );

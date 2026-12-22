@@ -24,6 +24,7 @@ export default function Login() {
       
       if (user.role === 'Admin') navigate('/admin');
       else if (user.role === 'Captain') navigate('/captain');
+      else if (user.role === 'Attendance') navigate('/attendance');
       else navigate('/login');
     } catch (err) {
       setError(err.message || 'Failed to log in. Please check your credentials.');

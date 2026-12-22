@@ -5,7 +5,7 @@ import { LogOut, Search, Printer, AlertCircle, Check, X, Handshake } from 'lucid
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, query, orderBy, doc, updateDoc } from 'firebase/firestore';
+import { collection, getDocs, query, orderBy, doc, updateDoc, FieldPath } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 
@@ -37,15 +37,12 @@ function ReferralModal({ isOpen, onClose, round, tableId, membersAtTable, onSucc
     setLoading(true);
     try {
       const roundRef = doc(db, 'rounds', round.id);
-      const newReferrals = { ...(round.referrals || {}) };
-      newReferrals[tableId] = referralData;
-      
-      await updateDoc(roundRef, {
-        referrals: newReferrals
-      });
-      
+
+      // Update only this table's referrals so concurrent saves by other captains don't overwrite each other
+      await updateDoc(roundRef, new FieldPath('referrals', tableId), referralData);
+
       success("Referrals saved successfully!");
-      onSuccess();
+      onSuccess(round.id, tableId, referralData);
     } catch (err) {
       console.error(err);
       error("Failed to save referrals");
@@ -137,7 +134,7 @@ export default function CaptainDashboard() {
   const [loading, setLoading] = useState(true);
   const [selectedTableId, setSelectedTableId] = useState('');
 
-  const [activeRound, setActiveRound] = useState(null);
+  const [activeRoundId, setActiveRoundId] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMembers, setModalMembers] = useState([]);
 
@@ -174,13 +171,27 @@ export default function CaptainDashboard() {
   const selectedTable = tables.find(t => t.id === selectedTableId);
   const captain = selectedTable ? getMember(selectedTable.captainMemberId) : null;
 
+  const activeRound = rounds.find(r => r.id === activeRoundId) || null;
+
   const handleOpenReferrals = (round, tableMembers) => {
-    setActiveRound(round);
+    setActiveRoundId(round.id);
     setModalMembers(tableMembers);
     setIsModalOpen(true);
   };
 
-  const handleModalSuccess = () => {
+  const handleModalSuccess = (roundId, tableId, savedReferralData) => {
+    if (roundId && tableId) {
+      setRounds(prev => prev.map(r => {
+        if (r.id !== roundId) return r;
+        return {
+          ...r,
+          referrals: {
+            ...(r.referrals || {}),
+            [tableId]: savedReferralData
+          }
+        };
+      }));
+    }
     setIsModalOpen(false);
     loadData(false); // reload quietly
   };

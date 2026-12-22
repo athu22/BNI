@@ -2,10 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { 
-  Plus, Trash2, Edit, Users as UsersIcon, ShieldCheck, Handshake, Eye, X
+  Plus, Trash2, Edit, Users as UsersIcon, ShieldCheck, Handshake, Eye, X, Sparkles, LayoutGrid
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, doc, deleteDoc, query, where, orderBy } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, deleteDoc, query, where, orderBy, writeBatch } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import TableFormModal from './TableFormModal';
@@ -118,6 +118,8 @@ export default function Tables() {
   const [captains, setCaptains] = useState([]);
   const [members, setMembers] = useState([]);
   const [rounds, setRounds] = useState([]);
+  const [tableCapacity, setTableCapacity] = useState(6);
+  const [autoCreating, setAutoCreating] = useState(false);
   const [loading, setLoading] = useState(true);
   
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -150,6 +152,12 @@ export default function Tables() {
       const roundsQuery = query(collection(db, 'rounds'), orderBy('roundNumber', 'asc'));
       const roundsSnap = await getDocs(roundsQuery);
       const roundsData = roundsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+      // Fetch Meeting Settings (tableCapacity)
+      const settingsSnap = await getDoc(doc(db, 'settings', 'meeting'));
+      if (settingsSnap.exists() && settingsSnap.data()?.tableCapacity) {
+        setTableCapacity(parseInt(settingsSnap.data().tableCapacity, 10) || 6);
+      }
 
       setTables(tablesData);
       setCaptains(capData);
@@ -193,6 +201,93 @@ export default function Tables() {
     return captains.find(c => c.id === captainId);
   };
 
+  // Calculate Present members & needed tables count (strictly Present only)
+  const activeMembersList = members.filter(m => m.status !== 'Inactive');
+  const presentMembers = activeMembersList.filter(m => m.attendance === 'Present');
+  const presentCount = presentMembers.length;
+  const neededTablesCount = presentCount > 0 ? Math.ceil(presentCount / tableCapacity) : 0;
+
+  const handleAutoCreateTables = async () => {
+    if (neededTablesCount === 0) {
+      error("No Present members found to create tables for.");
+      return;
+    }
+
+    const toCreateCount = neededTablesCount - tables.length;
+    if (toCreateCount <= 0) {
+      success(`You already have ${tables.length} tables (needed: ${neededTablesCount}).`);
+      return;
+    }
+
+    setAutoCreating(true);
+    try {
+      const existingNames = new Set(tables.map(t => (t.tableName || '').trim().toLowerCase()));
+      const assignedCaptainIds = new Set(tables.map(t => t.captainMemberId).filter(Boolean));
+      const availablePresentCaptains = captains.filter(c => {
+        if (c.status === 'Inactive') return false;
+        if (c.attendance !== 'Present') return false;
+        return !assignedCaptainIds.has(c.id);
+      });
+
+      const batch = writeBatch(db);
+      let created = 0;
+      let nextNum = 1;
+      let capIdx = 0;
+      const now = new Date().toISOString();
+
+      while (created < toCreateCount) {
+        const candidateName = `Table ${nextNum}`;
+        if (!existingNames.has(candidateName.toLowerCase())) {
+          existingNames.add(candidateName.toLowerCase());
+          const captainId = capIdx < availablePresentCaptains.length ? availablePresentCaptains[capIdx++].id : '';
+          const newRef = doc(collection(db, 'tables'));
+          batch.set(newRef, {
+            tableName: candidateName,
+            captainMemberId: captainId,
+            createdAt: now,
+            updatedAt: now
+          });
+          created++;
+        }
+        nextNum++;
+      }
+
+      await batch.commit();
+      success(`Created ${created} table(s) for ${presentCount} Present members (${tableCapacity} per table)!`);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+      error("Failed to auto-create tables.");
+    } finally {
+      setAutoCreating(false);
+    }
+  };
+
+  const handleTrimExtraTables = async () => {
+    const extraCount = tables.length - neededTablesCount;
+    if (extraCount <= 0) return;
+    if (!window.confirm(`Remove ${extraCount} extra table(s) so you have exactly ${neededTablesCount} tables for ${presentCount} Present members?`)) {
+      return;
+    }
+
+    setAutoCreating(true);
+    try {
+      const tablesToRemove = tables.slice(neededTablesCount);
+      const batch = writeBatch(db);
+      tablesToRemove.forEach(t => {
+        batch.delete(doc(db, 'tables', t.id));
+      });
+      await batch.commit();
+      success(`Removed ${extraCount} extra table(s). Now you have ${neededTablesCount} tables.`);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+      error("Failed to remove extra tables.");
+    } finally {
+      setAutoCreating(false);
+    }
+  };
+
   // Calculate Global Totals
   let globalTotals = { total: 0 };
   rounds.forEach(round => {
@@ -216,13 +311,84 @@ export default function Tables() {
           <h1 className="text-2xl font-bold tracking-tight text-gray-900">Table Management</h1>
           <p className="text-sm text-gray-500">Create tables, assign Captains, and monitor referral performance.</p>
         </div>
-        <div className="flex items-center shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!loading && neededTablesCount > 0 && tables.length < neededTablesCount && (
+            <Button
+              variant="outline"
+              onClick={handleAutoCreateTables}
+              isLoading={autoCreating}
+              className="border-blue-300 text-blue-700 hover:bg-blue-50"
+            >
+              <Sparkles className="w-4 h-4 mr-2" />
+              Auto-Create {neededTablesCount - tables.length} Table{neededTablesCount - tables.length > 1 ? 's' : ''}
+            </Button>
+          )}
           <Button onClick={handleAddClick}>
             <Plus className="w-4 h-4 mr-2" />
             Create Table
           </Button>
         </div>
       </div>
+
+      {/* Present Members -> Auto Table Calculator Banner */}
+      {!loading && (
+        <div className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-blue-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+              <LayoutGrid className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-gray-900 flex flex-wrap items-center gap-2">
+                <span>
+                  Present Members: {presentCount}
+                </span>
+                <span className="text-gray-300">•</span>
+                <span className="text-gray-600 font-medium">Table Size: {tableCapacity}</span>
+                <span className="text-gray-300">•</span>
+                <span className="text-blue-700">Tables Needed: {neededTablesCount}</span>
+                <span className="text-gray-300">•</span>
+                <span className="text-gray-700">Created: {tables.length}</span>
+              </div>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {neededTablesCount === 0
+                  ? 'No members marked Present yet. Mark Present in Attendance Portal.'
+                  : tables.length < neededTablesCount
+                    ? `You need ${neededTablesCount - tables.length} more table(s) to seat all ${presentCount} Present members.`
+                    : tables.length > neededTablesCount
+                      ? `You have ${tables.length - neededTablesCount} extra table(s) than needed for ${presentCount} Present members.`
+                      : `All ${neededTablesCount} tables are ready for ${presentCount} Present members!`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {neededTablesCount > 0 && tables.length < neededTablesCount && (
+              <Button
+                size="sm"
+                onClick={handleAutoCreateTables}
+                isLoading={autoCreating}
+                className="bg-blue-600 hover:bg-blue-700 text-white"
+              >
+                <Sparkles className="w-4 h-4 mr-1.5" />
+                {tables.length === 0
+                  ? `Auto-Create ${neededTablesCount} Tables`
+                  : `Add ${neededTablesCount - tables.length} Missing Table${neededTablesCount - tables.length > 1 ? 's' : ''}`}
+              </Button>
+            )}
+            {neededTablesCount > 0 && tables.length > neededTablesCount && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleTrimExtraTables}
+                isLoading={autoCreating}
+                className="border-amber-300 text-amber-800 hover:bg-amber-50"
+              >
+                Remove {tables.length - neededTablesCount} Extra Table{tables.length - neededTablesCount > 1 ? 's' : ''}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Global Summary */}
       {!loading && rounds.length > 0 && (
@@ -267,12 +433,26 @@ export default function Tables() {
           </div>
           <h3 className="text-lg font-medium text-gray-900 mb-1">No Tables Created</h3>
           <p className="text-gray-500 max-w-sm mx-auto mb-6">
-            You haven't created any tables yet. Create a table to start assigning captains.
+            {neededTablesCount > 0
+              ? `Based on ${presentCount} Present members (${tableCapacity} per table), you need ${neededTablesCount} tables.`
+              : "No Present members marked yet. Mark members as Present in the Attendance Portal or create tables manually."}
           </p>
-          <Button onClick={handleAddClick}>
-            <Plus className="w-4 h-4 mr-2" />
-            Create Your First Table
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {neededTablesCount > 0 && (
+              <Button
+                onClick={handleAutoCreateTables}
+                isLoading={autoCreating}
+                className="bg-blue-600 hover:bg-blue-700 text-white"
+              >
+                <Sparkles className="w-4 h-4 mr-2" />
+                Auto-Create {neededTablesCount} Tables
+              </Button>
+            )}
+            <Button variant={neededTablesCount > 0 ? 'outline' : 'default'} onClick={handleAddClick}>
+              <Plus className="w-4 h-4 mr-2" />
+              Create Manually
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">

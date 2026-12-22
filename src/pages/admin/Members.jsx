@@ -183,6 +183,7 @@ export default function Members() {
       'Sr. No.': index + 1,
       'Member Code': m.memberCode,
       'Member Name': m.memberName,
+      'Phone Number': m.phoneNumber || '',
       'Chapter': m.chapter,
       'Captain': m.isCaptain ? 'Yes' : 'No',
       'Status': m.status
@@ -355,6 +356,7 @@ export default function Members() {
                   <th className="px-4 py-4 font-medium">Sr. No.</th>
                   <th className="px-4 py-4 font-medium">Member Code</th>
                   <th className="px-4 py-4 font-medium">Member Name</th>
+                  <th className="px-4 py-4 font-medium">Phone No.</th>
                   <th className="px-4 py-4 font-medium">Chapter</th>
                   <th className="px-4 py-4 font-medium text-center">Captain</th>
                   <th className="px-4 py-4 font-medium">Status</th>
@@ -369,6 +371,7 @@ export default function Members() {
                       <td className="px-4 py-4"><Skeleton className="h-4 w-8" /></td>
                       <td className="px-4 py-4"><Skeleton className="h-4 w-20" /></td>
                       <td className="px-4 py-4"><Skeleton className="h-4 w-32" /></td>
+                      <td className="px-4 py-4"><Skeleton className="h-4 w-24" /></td>
                       <td className="px-4 py-4"><Skeleton className="h-4 w-24" /></td>
                       <td className="px-4 py-4 text-center"><Skeleton className="h-6 w-16 mx-auto rounded-full" /></td>
                       <td className="px-4 py-4"><Skeleton className="h-5 w-16 rounded-full" /></td>
@@ -435,6 +438,9 @@ export default function Members() {
                           </button>
                         )}
                       </td>
+                      <td className="px-4 py-4 text-gray-600 font-mono text-xs">
+                        {member.phoneNumber || '-'}
+                      </td>
                       <td className="px-4 py-4">
                         <div className="flex items-center text-gray-700">
                           <Building2 className="w-4 h-4 mr-2 text-gray-400 shrink-0" />
@@ -452,9 +458,21 @@ export default function Members() {
                         )}
                       </td>
                       <td className="px-4 py-4">
-                        <Badge variant={member.status === 'Active' ? 'success' : 'default'}>
-                          {member.status || 'Active'}
-                        </Badge>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Badge variant={member.status === 'Active' ? 'success' : 'default'}>
+                            {member.status || 'Active'}
+                          </Badge>
+                          {member.attendance === 'Present' && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-800 border border-green-200">
+                              Present
+                            </span>
+                          )}
+                          {member.attendance === 'Absent' && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-800 border border-red-200">
+                              Absent
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-4 text-right">
                         <div className="flex items-center justify-end space-x-1 sm:space-x-2">

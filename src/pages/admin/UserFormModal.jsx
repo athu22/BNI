@@ -71,6 +71,7 @@ export default function UserFormModal({ isOpen, onClose, onSubmit, members }) {
               onChange={(e) => setFormData({...formData, role: e.target.value})}
             >
               <option value="Captain">Captain</option>
+              <option value="Attendance">Attendance (Present / Absent)</option>
               <option value="Admin">Admin</option>
             </select>
           </div>
